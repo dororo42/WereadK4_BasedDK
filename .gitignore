@@ -12,6 +12,8 @@ handoffs/
 tools/k4-env.local.sh
 # 本地构建产物
 build/
+# 发包产物（Release 附件，不入库）
+dist/
 # vendor 第三方资产（本机 only）
 vendor/
 # 实验产物
