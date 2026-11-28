@@ -128,15 +128,21 @@ run_case_in shelf.lua shelf_ui_test.lua M25_shelf_no_paging \
   'local page = math.floor((sel - 1) / PAGE_ROWS)' \
   'local page = 0'
 # M27/M28 专测 KUAL 菜单合并（写坏 = KOReader 入口消失，别人的入口不可再生）
-run_case_in lib/kual_menu.lua kual_menu_test.lua M27_merge_not_idempotent \
-  'if items[i].name == M.WEREAD_ONLY_NAME or items[i].name == M.APP_NAME then' \
+run_case_in lib/kual_menu.lua kual_menu_test.lua M27_top_removal_off \
+  'if menu.items[i].name == M.APP_NAME or menu.items[i].name == M.WEREAD_ONLY_NAME then' \
+  'if false then'
+run_case_in lib/kual_menu.lua kual_menu_test.lua M27b_sub_removal_off \
+  'if top.items[i].name == M.APP_NAME or top.items[i].name == M.WEREAD_ONLY_NAME then' \
   'if false then'
 run_case_in lib/kual_menu.lua kual_menu_test.lua M28_bad_menu_accepted \
   'if type(menu) ~= "table" or type(menu.items) ~= "table" then' \
   'if type(menu) == "table" and type(menu.items) ~= "table" then'
 run_case_in lib/kual_menu.lua kual_menu_test.lua M29_app_item_dropped \
-  'table.insert(items, 2, M.APP_ITEM)' \
+  'table.insert(menu.items, 1, M.APP_ITEM)' \
   'if false then end'
+run_case_in lib/kual_menu.lua kual_menu_test.lua M30_app_stuck_in_submenu \
+  'table.insert(top.items, 1, M.WEREAD_ONLY_ITEM)' \
+  'table.insert(top.items, 1, M.WEREAD_ONLY_ITEM) table.insert(top.items, 2, M.APP_ITEM)'
 
 cmp -s /tmp/menu.orig src/lua/menu.lua && cmp -s /tmp/shelf.orig src/lua/shelf.lua \
   && echo "RESTORE-OK  tree identical to backup" >> "$MUT" || echo "RESTORE-MISMATCH" >> "$MUT"

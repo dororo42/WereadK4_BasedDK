@@ -1,5 +1,19 @@
 # LOG — 动作日志（ub-mode）
 
+### Start WeRead (BasedDK) 提到 KUAL 顶层第 1 位（用户：移到上一层）
+
+用户复验后要求：本仓 app 入口从 KOReader 子菜单提到上一层（KUAL 顶层第 1 位）；
+「Start weread only」保持 KOReader 子菜单第 1 位不变。
+[src/lua/lib/kual_menu.lua](../src/lua/lib/kual_menu.lua) merge 升级为**跨层归一化**：
+APP_ITEM（priority 0，exitmenu:true）无条件放顶层第 1 位（不依赖 KOReader 节点）；
+weread-only 仅在节点存在时放其子菜单第 1 位；两个名字先从**任意层级**移除（顶层+
+子菜单各扫一遍）防跨层残留；节点缺失时 app 照常放、状态如实报 no-koreader-node。
+设备实测：`1 Start WeRead (BasedDK) / 2 KOReader（子菜单 1 Start weread only …）`。
+
+**测试**（27 套全绿）：kual_menu_test 重写（顶层/子菜单双位次+幂等+跨层残留归一
+（两种迁移中形态）+无节点降级+坏输入）。变异 30/30 全杀（M27 拆成顶层/子菜单两个
+移除环各自变异、M30 app 卡在子菜单不提层）。
+
 ### KUAL 子菜单补本仓入口 + weread only 调至首位（merge 升级为归一化语义）
 
 用户复验两反馈：①WereadK4_BasedDK 的 KUAL 菜单无入口（上轮按澄清删了 weread 独立
