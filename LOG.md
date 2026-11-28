@@ -1,5 +1,20 @@
 # LOG — 动作日志（ub-mode）
 
+### CI 构建 + 发包清理 + K4 真机部署验收（2026-11-29）
+
+用户指令：push / 删除旧 Release / 推 CI 后构建 / K4 在线部署测试。
+
+**动作**：
+1. 本地只做源码检查：`make host-lua-test`（28 套 + CRED-WRITERS-OK）+ `mut-takeover`（10/10）通过。
+2. 新增 `.github/workflows/lua-package.yml`：push 触发 → apt lua5.1 + lua-bitop → 28 套 + host C 自测 + 三批 57 变异 → 打包 Lua 层（34 文件 + MANIFEST 校验和）→ artifact。三批变异脚本改仓库相对路径（原硬编码 `/home/doro/WereadK4_BasedDK`）。
+3. 提交 9a925dc（CI + 可移植性）+ 5535dc0（CI 补装 lua-bitop——protocol.lua 加载期依赖 bit；首次 run 46202202934 因此失败），两次 push 成功。
+4. `gh release delete v0.3.0-beta --yes --cleanup-tag`：旧 Release 与 tag 已删，当前无 Release。
+5. CI run 46202393431 全绿（40s），下载 artifact `weread-lua-5535dc0.tar.gz`（commit 5535dc0，34 Lua 文件）。
+6. K4 部署：先备份 `/mnt/us/weread/lua.pre-ci-20261129-074049`；设备休眠导致一次 SSH 中断（用户唤醒后恢复）；设备侧 `killall weread-dyn` → scp 34 文件 → 逐文件 md5sum 与 CI 清单一致（BusyBox md5sum 无 -c，改用本地生成 + 设备执行 + diff）。
+7. 设备验收：①`menu.lua --smoke` PIXEL-CHECK PASS / EXIT=0；②设备端 Lua 断言脚本验分页缓存签名（margin_top/换字体后失效）、图片标记 path_safe、UTF-8 裁剪、测宽降级 → ALL PASS；③登录失效态与模块加载 → ALL PASS；④临时文件清理后经 setsid 重启 app（start.log 显示正常 start、`volumd/cvm SIGSTOPped`）。
+
+**边界**：C 二进制自 v0.3.0-beta 起未变（`git diff v0.3.0-beta HEAD -- src/device src/bridge src/host tools/setsid.c` 为空），故 CI 只产 Lua 层包、设备沿用已部署的 weread-dyn/setsid/libcurl。交叉工具链与 vendor/* 是本仓不入库资产，公开 runner 无法复现 C 编译。
+
 ### 接手审查批：8 个潜伏缺陷修复（2026-11-28 深夜）
 
 接手后通读 11-28 全天 8 提交的改动，核实并修复 8 个「代码看着对、真机才现形」的缺陷：
