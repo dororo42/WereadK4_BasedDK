@@ -25,23 +25,27 @@ EOF
 MUT=/tmp/mut_out.txt
 LOG=/tmp/mut_run.txt
 : > "$MUT"
-# 任意 lua 文件版（shelf 等非 menu 文件）：FILE NAME OLD NEW，跑对应测试套
+# 任意 lua 文件版（shelf/kual_menu 等非 menu 文件）：FILE TEST NAME OLD NEW
 run_case_in() {
-  local file="$1" name="$2" old="$3" new="$4"
+  local file="$1" test="$2" name="$3" old="$4" new="$5"
+  local path="src/lua/$file"
+  cp "$path" "/tmp/mut_case_in.orig"
   restore
-  if ! out=$(py "$old" "$new" "src/lua/$file"); then
+  if ! out=$(py "$old" "$new" "$path"); then
     echo "$name: PATCH-FAIL $out" >> "$MUT"
+    cp "/tmp/mut_case_in.orig" "$path"
     return
   fi
-  timeout 120 lua5.1 tests/shelf_ui_test.lua > "$LOG" 2>&1
-  local res first
-  res=$(grep -ac "^FAIL shelf_ui" "$LOG")
-  first=$(grep -a "^FAIL shelf_ui\|RUN-FAIL\|error" "$LOG" | head -1 | cut -c1-110)
-  if [ "${res:-0}" -gt 0 ]; then
-    echo "$name: KILLED ($res fails) :: $first" >> "$MUT"
+  timeout 120 lua5.1 "tests/$test" > "$LOG" 2>&1
+  local rc=$? res first          # $? 必须在 local 声明的初始化器里取：裸 local 声明会把 $? 清零
+  res=$(grep -ac "^FAIL" "$LOG")
+  first=$(grep -a "^FAIL\|RUN-FAIL\|error" "$LOG" | head -1 | cut -c1-110)
+  if [ "$rc" -ne 0 ] || [ "${res:-0}" -gt 0 ]; then
+    echo "$name: KILLED (rc=$rc fails=$res) :: $first" >> "$MUT"
   else
     echo "$name: *** SURVIVED ***" >> "$MUT"
   fi
+  cp "/tmp/mut_case_in.orig" "$path"
   restore
 }
 run_case() {
@@ -117,12 +121,19 @@ run_case M23_book_opts_dropped \
 run_case M26_loading_hint_gone \
   'loading_hint(ch.title)' \
   '-- loading_hint(ch.title)'
-run_case_in shelf.lua M24_shelf_trim_10 \
+run_case_in shelf.lua shelf_ui_test.lua M24_shelf_trim_10 \
   'local MAX_ITEMS = 50' \
   'local MAX_ITEMS = 10'
-run_case_in shelf.lua M25_shelf_no_paging \
+run_case_in shelf.lua shelf_ui_test.lua M25_shelf_no_paging \
   'local page = math.floor((sel - 1) / PAGE_ROWS)' \
   'local page = 0'
+# M27/M28 专测 KUAL 菜单合并（写坏 = KOReader 入口消失，别人的入口不可再生）
+run_case_in lib/kual_menu.lua kual_menu_test.lua M27_merge_not_idempotent \
+  'if it.name == M.ITEM_NAME then return menu, "already" end' \
+  'if false then end'
+run_case_in lib/kual_menu.lua kual_menu_test.lua M28_bad_menu_accepted \
+  'if type(menu) ~= "table" or type(menu.items) ~= "table" then' \
+  'if type(menu) == "table" and type(menu.items) ~= "table" then'
 
 cmp -s /tmp/menu.orig src/lua/menu.lua && cmp -s /tmp/shelf.orig src/lua/shelf.lua \
   && echo "RESTORE-OK  tree identical to backup" >> "$MUT" || echo "RESTORE-MISMATCH" >> "$MUT"

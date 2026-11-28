@@ -22,6 +22,7 @@ local suites = {
     "config_test",
     "log_test",
     "download_list_test",
+    "kual_menu_test",
     "downloaded_test",
     "epub_test",
     "shelf_recent_test",

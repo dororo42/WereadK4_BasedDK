@@ -16,7 +16,7 @@ K4_PORT="${K4_PORT:-2222}"
 make -C "$ROOT" setsid >/dev/null
 scp -P "$K4_PORT" -q "$ROOT/build/setsid" "$K4_HOST:/mnt/us/weread/setsid.new"
 
-for f in start.sh diagnose.sh recover.sh; do
+for f in start.sh diagnose.sh recover.sh merge-menu.lua k4weread.sh; do
     scp -P "$K4_PORT" -q "$ROOT/kual/bin/$f" "$K4_HOST:/mnt/us/weread/$f.new"
 done
 ssh -p "$K4_PORT" "$K4_HOST" '
@@ -24,7 +24,16 @@ ssh -p "$K4_PORT" "$K4_HOST" '
         mv "/mnt/us/weread/$f.new" "/mnt/us/weread/$f"
         chmod 755 "/mnt/us/weread/$f"
     done
+    mv /mnt/us/weread/merge-menu.lua.new /mnt/us/weread/merge-menu.lua
+    mv /mnt/us/weread/k4weread.sh.new /mnt/us/weread/k4weread.sh
+    chmod 755 /mnt/us/weread/k4weread.sh
     mv /mnt/us/weread/setsid.new /mnt/us/weread/setsid
     chmod 755 /mnt/us/weread/setsid
+    # KUAL 菜单迁移（用户口径 2026-11-28 澄清版）：k4weread 扩展的「Start weread
+    # only」移进 KOReader 子菜单（k4weread.sh 收编到 /mnt/us/weread/，绝对路径
+    # 指向），k4weread 顶层与 weread（isword 遗留独立入口）删除——merge-menu.lua
+    # 用设备端 Json 库改写 koreader/menu.json，KOReader 自身条目不动
+    rm -rf /mnt/us/extensions/k4weread /mnt/us/extensions/weread
+    /mnt/us/weread/weread-dyn /mnt/us/weread/merge-menu.lua
     echo "kual scripts deployed:"
-    ls -la /mnt/us/weread/*.sh /mnt/us/weread/setsid'
+    ls -la /mnt/us/weread/*.sh /mnt/us/weread/setsid /mnt/us/weread/merge-menu.lua'

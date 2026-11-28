@@ -302,6 +302,25 @@ end
 -- 设置「云端进度」=关 时整段跳过；force=true（菜单「同步进度」入口）忽略设置强制拉一次。
 -- 返回新的 cur_idx 与 page（page 可能是 {fraction=}）；不动就把原值原样退回。
 -- 判异与取舍在 sync.lua（纯函数），这里只做取数与跳转——两侧都不读屏。
+-- 左下角小提示（不全屏清屏）：旧版提示走 clear_screen——全白 + FULL 刷新，
+-- 每换一章全屏闪一下，用户实证「卡顿感」。统一改为左下角小字（ft_small +
+-- 小白底盖旧墨迹）+ PARTIAL 部分刷新（快、不闪），背景保持可见，后续重绘覆盖。
+local function corner_hint(text)
+    if ft_small then
+        local w = wr.font_width(ft_small, text)
+        wr.fb_fill(8, wr.fb_h() - 34, w + 14, 26, 0x00)
+        wr.fb_text_ft(ft_small, 14, wr.fb_h() - 30, text, 0xFF)
+    else
+        wr.fb_text(14, wr.fb_h() - 30, text, 1, 0xFF)
+    end
+    wr.fb_quant()
+    wr.fb_refresh(0)                    -- PARTIAL：局部快刷
+end
+
+local function loading_hint(title)
+    corner_hint("加载章节 " .. clip(title, 16))
+end
+
 local function cloud_position(book_id, chapters, cur_idx, page, force)
     if not force and Config.load().progress_sync == false then
         return cur_idx, page
@@ -334,10 +353,12 @@ local function cloud_position(book_id, chapters, cur_idx, page, force)
         end
         return cur_idx, page
     end
-    Auth.clear_screen(string.format("已同步到云端位置: 第%d章 %s（%s）",
+    -- 云端对位回执也走左下角小提示（旧全屏清屏=闪屏；停留缩短：部分刷新无闪，
+    -- 但 1.5s 忙等仍是纯等待，压到 800ms）
+    corner_hint(string.format("已同步到云端位置: 第%d章 %s（%s）",
         tgt.chapter_idx, clip(tgt.title or "", 10), why))
     local t0 = wr.millis()
-    while wr.millis() - t0 < 1500 do end
+    while wr.millis() - t0 < 800 do end
     return tgt.chapter_idx, { fraction = tgt.fraction }
 end
 
@@ -428,23 +449,6 @@ local function resolve_book_title(book_id, chapters)
         end
     end
     return tostring(book_id), nil, false
-end
-
--- 章间加载提示（左下角小字，不全屏清屏）：旧版「准备章节」走 clear_screen——
--- 全白 + FULL 刷新，每换一章全屏闪一下，用户实证「卡顿感」。新提示只画左下角
--- 小字（盖一块小白底防旧墨迹干扰）+ PARTIAL 部分刷新（快、不闪），上一页保持
--- 可见，正文由 Reader.open 重绘。文案=「加载章节 标题」。
-local function loading_hint(title)
-    local text = "加载章节 " .. clip(title, 16)
-    if ft_small then
-        local w = wr.font_width(ft_small, text)
-        wr.fb_fill(8, wr.fb_h() - 34, w + 14, 26, 0x00)
-        wr.fb_text_ft(ft_small, 14, wr.fb_h() - 30, text, 0xFF)
-    else
-        wr.fb_text(14, wr.fb_h() - 30, text, 1, 0xFF)
-    end
-    wr.fb_quant()
-    wr.fb_refresh(0)                    -- PARTIAL：局部快刷
 end
 
 local function read_book(book_id, force_sync)

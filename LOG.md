@@ -1,5 +1,37 @@
 # LOG — 动作日志（ub-mode）
 
+### KUAL 菜单迁移（用户澄清版：Start weread only 入 KOReader 子菜单）+ 继续阅读提示统一
+
+**继续阅读提示统一**（[src/lua/menu.lua](../src/lua/menu.lua)）：loading_hint 重构为
+`corner_hint(text)` 通用件，「已同步到云端位置」回执（cloud_position，原全屏清屏
++1.5s 忙等）同款处理——左下角小字 + PARTIAL 刷新，停留压到 800ms。**教训**：
+corner_hint 初版定义在 cloud_position 之后，局部作用域够不着=strict 全局报错，
+即测即修（函数必须先于全部使用点）。
+
+**KUAL 菜单迁移**（用户澄清：k4weread 扩展的「Start weread only」移进 KOReader
+子菜单；k4weread 顶层项与 weread（isword 遗留独立入口）删除）：
+- 「Start weread only」= KOReader weread_K4 插件 weread-only 模式（k4weread.sh
+  start：touch launch.flag 握手 → exec koreader.sh --kual）——**不是本仓 weread-dyn**。
+  脚本本体从设备收编进 [kual/bin/k4weread.sh](../kual/bin/k4weread.sh)，deploy 推到
+  /mnt/us/weread/k4weread.sh，菜单项绝对路径指向。
+- **标签保持 ASCII**：KDK-1.0 KUAL 中文标签走 C-3 font-run 渲染路径未验证
+  （k4weread.sh 头注释明示），迁入项沿用原英文标签。
+- 合并逻辑 = [src/lua/lib/kual_menu.lua](../src/lua/lib/kual_menu.lua)（纯函数）+
+  [kual/bin/merge-menu.lua](../kual/bin/merge-menu.lua)（设备端 runner，设备 Json 库
+  读写 koreader/menu.json，幂等）；[tools/deploy-kual.sh](../tools/deploy-kual.sh)
+  删两个旧扩展目录 + 推送 + 跑合并。设备实测：KUAL-MERGE merged，koreader 条目
+  完好（Start KOReader×4 + Tools×4），k4weread/weread 目录消失。k4weread.sh 依赖
+  lib/kual_menu.lua 上设备——**deploy-kual 不推 lib，需先跑 deploy-weread**（本次
+  即测即修）。kual/menu.json+menu.json.README 删除（布局进 kual/README.md）。
+
+**测试**（27 套全绿，run.lua 注册 kual_menu_test）：钉幂等/不碰别人条目/坏输入拒绝/
+迁入项字段（ASCII 名+params=start+无 exitmenu）。**变异基建两坑入册**：
+①run_case_in 初版没带 mut-dl-batch 的 rc 检查——测试加载失败（rc=1）被误判 SURVIVED；
+②`local rc res first` 裸声明把 `$?` 清零，下一行 `rc=$?` 拿到的是 local 的 0——rc 必须
+在 `local rc=$?` 初始化器里取。修复后 27/27 全杀（新增 M27 幂等破坏/M28 坏输入放行）。
+另：run_case_in 现按文件备份还原（此前 restore 只覆盖 menu/shelf，kual_menu 的变异
+残留过树——用 git 不可查 untracked 文件，靠重建文件收敛）。
+
 ### 章间提示改左下角小字「加载章节」+ 局部刷新（用户：中间大字全屏闪=卡顿感）
 
 用户复验：每次换章屏幕中间跳出「准备章节 XXXX」，要求减卡顿感、文案改「加载章节」、
