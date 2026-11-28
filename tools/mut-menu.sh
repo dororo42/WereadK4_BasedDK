@@ -2,7 +2,7 @@
 # 变异测试：改坏 menu.lua 的新逻辑，看 tests/menu_ui_test.lua 是否报错。
 # 输出全部落文件，绝不用 | head（上一批 SIGPIPE 打断过还原，把变异留在树里）。
 set -u
-cd /home/doro/WereadK4_BasedDK
+cd "$(cd "$(dirname "$0")/.." && pwd)"
 cp src/lua/menu.lua /tmp/menu.orig
 cp src/lua/shelf.lua /tmp/shelf.orig
 restore() {

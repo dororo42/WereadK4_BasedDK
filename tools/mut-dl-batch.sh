@@ -4,7 +4,7 @@
 # 这两套不能直接跑（无 package.path，教训在册）→ LUA_PATH 注入；变异前先跑未变异基线，
 # 基线不过=环境坏，全部作废重跑。输出全部落文件，绝不用 | head（SIGPIPE 打断过还原）。
 set -u
-cd /home/doro/WereadK4_BasedDK
+cd "$(cd "$(dirname "$0")/.." && pwd)"
 cp src/lua/download.lua /tmp/mutdl.download.orig
 cp src/lua/lib/downloaded.lua /tmp/mutdl.downloaded.orig
 restore() {

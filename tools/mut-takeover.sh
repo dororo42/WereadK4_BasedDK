@@ -3,7 +3,7 @@
 # 目标套件：takeover_fixes_test（tf）+ menu_ui_test（ui）。
 # 纪律同 mut-dl-batch：先跑未变异基线；输出落文件；trap 还原；末尾比对备份。
 set -u
-cd /home/doro/WereadK4_BasedDK
+cd "$(cd "$(dirname "$0")/.." && pwd)"
 
 FILES=(lua/download.lua lua/lib/html_text.lua lua/auth.lua lua/reader.lua
        lua/lib/downloaded.lua)

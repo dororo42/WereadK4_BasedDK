@@ -1,0 +1,67 @@
+name: Lua package (host gates + deployable artifact)
+
+# 构建纪律（用户 2026-11-07 起）：本机不做编译打包，构建一律由 GitHub Actions 产出。
+# 本仓 C 设备层依赖本机 only 的交叉工具链与 vendor/* 固件资产，公开 runner 不可复现；
+# C 源码自 v0.3.0-beta 起未变（git diff v0.3.0-beta HEAD -- src/device src/bridge src/host
+# tools/setsid.c 为空），所以 CI 负责可验证的 Lua 层：全量回归 + 变异门禁 + 可部署包。
+# 设备端沿用已部署的 weread-dyn/setsid/libcurl，CI 产物只覆盖 /mnt/us/weread/lua/。
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Lua 5.1
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq lua5.1
+
+      - name: Verify toolchain-independent gates
+        run: |
+          set -euo pipefail
+          # 28 套纯逻辑回归（credential-writer guard 内含在 host-lua-test）
+          make host-lua-test
+          # 主机 C 自测不依赖交叉工具链
+          make host-selftest
+          # 三批变异：新逻辑必须有护栏咬住
+          bash tools/mut-menu.sh
+          bash tools/mut-dl-batch.sh
+          bash tools/mut-takeover.sh
+          echo "CI-GATES-OK"
+
+      - name: Assemble deployable Lua package
+        run: |
+          set -euo pipefail
+          PKG=dist/lua-package
+          mkdir -p "$PKG/lua/lib"
+          cp src/lua/*.lua "$PKG/lua/"
+          cp src/lua/lib/*.lua "$PKG/lua/lib/"
+          # 清单：commit + 校验和 + 文件列表，设备侧部署后可逐项核对。
+          {
+            echo "commit=$(git rev-parse HEAD)"
+            echo "built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "runner=${RUNNER_OS}/${RUNNER_ARCH}"
+            echo "lua_files=$(find "$PKG/lua" -type f -name '*.lua' | wc -l)"
+          } > "$PKG/MANIFEST.txt"
+          (cd "$PKG" && find lua -type f -name '*.lua' -print0 \
+            | sort -z | xargs -0 sha256sum) >> "$PKG/MANIFEST.txt"
+          tar czf dist/weread-lua-$(git rev-parse --short HEAD).tar.gz -C "$PKG" .
+          ls -l dist/*.tar.gz
+          cat "$PKG/MANIFEST.txt"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: weread-lua-package
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 30
