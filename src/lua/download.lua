@@ -95,7 +95,9 @@ end
 -- 单章纯文本（t_0 + 可选 t_1 shard 解码合并）。失败返回 nil, err。
 function Download.fetch_chapter_text(book_id, chapter_uid, psvts)
     local params = WeRead.make_content_params(book_id, chapter_uid, psvts, { sc = 1 })
-    local auth = Api.load_auth()
+    local auth
+    local function reload_auth() auth = Api.load_auth() end   -- 续期后必须重新取盘上凭据
+    reload_auth()
     local HtmlText = require("html_text")
 
     local function fetch_shard(endpoint)
@@ -163,6 +165,7 @@ function Download.fetch_chapter_text(book_id, chapter_uid, psvts)
         if err == "EMPTY-SHARD" then
             local Auth = require("auth")
             local renew_status = Auth.renew()
+            reload_auth()          -- renew 已原子换盘：不重读就仍拿旧 skey 重试，等于没修
             text, err = grab_txt()
             if not text then
                 return nil, "正文为空（会话续期: " .. tostring(renew_status) .. "）"
@@ -201,6 +204,7 @@ function Download.fetch_chapter_text(book_id, chapter_uid, psvts)
     if err == "EMPTY-SHARD" then
         local Auth = require("auth")
         local renew_status = Auth.renew()
+        reload_auth()              -- 同上：续期重试必须带新 key
         text, err = grab_txt()
         if not text then
             return nil, "正文为空（会话续期: " .. tostring(renew_status) .. "）"
@@ -216,11 +220,8 @@ end
 -- 路径分量来自服务端（bookId / chapterUid）：既进 io.open，也进 os.execute 的单引号里
 -- （mkdir -p / rm -f）。只留 [%w%.%-_]，其余（' ; $ ` 空白 / 等）一律换成 '_'；
 -- 纯 "." / ".." 分量整体换成 '_' —— shell 注入与路径穿越由同一个护栏解决。
-local function path_safe(s)
-    local t = tostring(s or ""):gsub("[^%w%.%-_]", "_")
-    if t == "" or t == "." or t == ".." then t = "_" end
-    return t
-end
+local PathSafe = require("pathsafe")
+local function path_safe(s) return PathSafe.safe(s) end
 Download._path_safe = path_safe
 
 local function spool_path(book_id, chapter_idx)
@@ -256,8 +257,10 @@ end
 -- 否则 epub 书阅读页标题双显（spool 头 + xhtml h2 各一次，真机用户实证）。
 -- 章节标题由 Reader.open 的 chapter_title 参数独立提供（页脚用）。
 function Download.save_chapter(book_id, chapter_idx, title, text)
-    local dir = Download.SPOOL .. "/" .. tostring(book_id)
-    os.execute("mkdir -p '" .. dir .. "'")   -- BusyBox mkdir；路径自控无注入面
+    -- 必须与 spool_path 同一口径：早先这里用裸 id mkdir、写文件却用 path_safe(id)，
+    -- 带空格/引号的 id 会建错目录后 io.open 失败（本该由同一个护栏覆盖两处）。
+    local dir = Download.SPOOL .. "/" .. path_safe(book_id)
+    os.execute("mkdir -p '" .. dir .. "'")
     local f = io.open(spool_path(book_id, chapter_idx), "w")
     if not f then return nil, "open spool failed" end
     f:write(text)
@@ -914,12 +917,17 @@ local function pages_cache_path(book_id)
     return Download.SPOOL .. "/" .. path_safe(book_id) .. "/pages.json"
 end
 
+-- 签名必须覆盖**所有**影响每页行数的设置：字号、行距、左右边距（行宽→折行数）、
+-- 上下边距（页高→每页行数）、字体（不同 face 的字宽不同→折行数）。漏任何一项，
+-- 换设置后 pages.json 旧页数会继续参与 book_page_pos，且污染 wpp 自校准。
 local function font_cfg_sig()
     local ok, Config = pcall(require, "config")
     if not ok or not Config then return "?" end
     local c = Config.load() or {}
-    return string.format("%s/%s/%s", tostring(c.font_size), tostring(c.line_factor),
-        tostring(c.margin_x))
+    local okf, Fonts = pcall(require, "fonts")
+    local fp = (okf and Fonts and Fonts.path()) or tostring(c.font_path)
+    return string.format("%s/%s/%s/%s/%s", tostring(c.font_size), tostring(c.line_factor),
+        tostring(c.margin_x), tostring(c.margin_top), tostring(fp))
 end
 
 local function known_pages(book_id)

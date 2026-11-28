@@ -42,6 +42,8 @@ local sync_target_ret, sync_target_err
 local sync_side, sync_why
 local last_book_id, last_rec
 local dl_books, dl_chs              -- 已下载 browse 的桩数据（须先于 download 桩声明）
+local dl_delete_ok                  -- delete_book 桩的返回值（false=删失败，须报失败回执）
+local font_width_nil                -- font_width 桩返回 nil（提示测宽失败的降级路径）
 local dl_manifest                   -- load_manifest 桩的返回值（书名根因用例翻它）
 local shelf_books                   -- get_shelf 桩返回的书列表（书名 shelf 回退用例翻它）
 
@@ -85,7 +87,10 @@ wr = strict({
         return 1
     end,
     font_close = function() end,
-    font_width = function(_, s) return #tostring(s) * 12 end,
+    font_width = function(_, s)
+        if font_width_nil then return nil, "width-fail" end
+        return #tostring(s) * 12
+    end,
     input_open = function() return true end,
     input_close = function() end,
     input_poll = function(timeout)
@@ -333,7 +338,7 @@ stub("download", {
     end,
     delete_book = function(id)
         calls[#calls + 1] = { f = "dl_delete_book", id = id }
-        return true
+        return dl_delete_ok, "not downloaded"
     end,
     delete_all = function()
         calls[#calls + 1] = { f = "dl_delete_all" }
@@ -375,6 +380,11 @@ stub("sync", {
     end,
 })
 stub("reader", {
+    _hint_width = function(font_width, text, fallback_px)
+        local w = font_width and font_width(text)
+        if type(w) == "number" and w >= 0 then return w end
+        return #tostring(text or "") * (fallback_px or 10)
+    end,
     open = function(_body, title, start, _dir, opts)
         calls[#calls + 1] = { f = "reader_open", start = start, title = title }
         reader_on_tick = opts and opts.on_tick or nil
@@ -431,6 +441,7 @@ local function reset_state()
     auth_login_ret, auth_logout_ret = nil, nil
     last_book_id, last_rec = nil, nil
     dl_books, dl_chs = {}, {}
+    dl_delete_ok, font_width_nil = true, false
     dl_manifest = { title = "B77真书名", author = "B77作者" }
     shelf_books = {}
 end
@@ -970,6 +981,30 @@ check(sends[2] and sends[2].psvts == "ps2", "第二 tick 用会话里已填的 p
     .. tostring(sends[2] and sends[2].psvts))
 check(sends[1] and sends[1].page == 3 and sends[2] and sends[2].page == 5,
     "tick 上报的页码应是触发翻页那一页")
+
+-- 19) 删除失败必须报失败：delete_book 返回 false 时旧代码照报「已删除本书」，
+--     用户以为清干净了，重扫却发现书还在。
+reset_state()
+dl_books = { { bookId = "B99", title = "删不掉", chapters_total = 1,
+               chapters_down = 1, bytes = 10, last_download = 1 } }
+dl_delete_ok = false
+keys("Down", "Down", "Press",          -- 主菜单 → 已下载
+     "Press", "Down", "Press",         -- 单本删除 → 选书 → 确认
+     "Press")
+ok, err = run_menu()
+check(ok, "删除失败路径应跑通，实得 " .. tostring(err))
+txt = all_text()
+check(txt:find("删除失败", 1, true) ~= nil, "删除失败必须给出失败回执")
+check(txt:find("已删除本书", 1, true) == nil, "删除失败不得报成功")
+
+-- 20) 提示测宽失败（face 刚换掉）不得崩：font_width 返回 nil,err 时降级估算。
+reset_state()
+reading_state()
+font_width_nil = true
+keys("Press")                          -- 继续阅读 → 章间 corner_hint
+ok, err = run_menu()
+check(ok, "font_width 返 nil 时章间提示应降级而非崩溃，实得 " .. tostring(err))
+font_width_nil = false
 
 ------------------------------------------------------------------ 还原
 setmetatable(_G, nil)

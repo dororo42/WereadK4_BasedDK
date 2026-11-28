@@ -403,12 +403,16 @@ function Auth.renew(force)
     if not force and now - last_renew_attempt < Auth.RENEW_COOLDOWN_S then
         return "cooling"
     end
+    local prior_result = Auth.last_renew_result
     Auth.last_renew_result = nil        -- 发起真探测：清掉旧结论，失败路径不再残留"在线"
     last_renew_attempt = now
 
     local auth = Api.load_auth()
     local jar = Cookie.sanitize(auth.cookies)
     if type(jar.wr_rt) ~= "string" or jar.wr_rt == "" then
+        -- 没发网络请求、没拿到新结论：不能把既有 expired 抹成 nil（否则菜单把
+        -- 「扫码重新登录」翻回「退出账号」，而提示屏还让用户去重扫——自相矛盾）。
+        Auth.last_renew_result = prior_result
         return "no-refresh"                    -- 老 auth.json 没存 refreshToken
     end
 

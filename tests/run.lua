@@ -33,6 +33,7 @@ local suites = {
     "shelf_ui_test",
     "reader_layout_test",
     "menu_ui_test",
+    "takeover_fixes_test",
 }
 
 local total = 0

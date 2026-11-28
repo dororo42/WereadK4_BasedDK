@@ -5,6 +5,7 @@
 -- 输出空白规整：行 trim、连续空行折叠为 1。
 
 local HtmlText = {}
+local PathSafe = require("pathsafe")
 
 local ENT = {
     amp = "&", lt = "<", gt = ">", quot = '"', apos = "'",
@@ -36,12 +37,12 @@ function HtmlText.to_text(xhtml)
     -- 由 reader 用章资产目录（chapter.tar 解包）解析；解析不到降级 [图片]。
     -- [&amp; 实体此时还没解码，不影响 basename 取尾段]
     s = s:gsub('<%s*img[^>]-src%s*=%s*"([^"]+)"[^>]*>', function(src)
-        -- 标记名 = src 最后一段且**去 query**：落盘文件名由 Download.image_urls_from_raw
-        -- 用同一套推导（还要过 path_safe，'?' 会变成 '_'）。两侧不一致就等于图永远找不到。
+        -- 标记名 = src 最后一段、去 query、过 path_safe——与 Download.image_urls_from_raw
+        -- 的落盘名**同源**（早先这里漏了 path_safe，%20 等编码名永远匹配不到文件）。
         local base = tostring(src):match("([^/]+)$")
         local name = base and base:match("^[^?]+")
         if not name or name == "" then return "\n[图片]\n" end
-        return "\n\1IMG:" .. name .. "\1\n"
+        return "\n\1IMG:" .. PathSafe.safe(name) .. "\1\n"
     end)
     s = s:gsub("<%s*img[^>]*>", "\n[图片]\n")   -- 无 src 的 img 兜底占位
     -- 块级闭合标签 → 换行（在剥其余标签之前）。

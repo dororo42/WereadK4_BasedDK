@@ -292,8 +292,9 @@ function DL.browse()
                 local target = del_entries[dsel]
                 if confirm(ft_main, ft_small, "删除本书",
                     "删除《" .. tostring(target.title) .. "》全部下载内容？") then
-                    Download.delete_book(target.bookId)
-                    toast(ft_main, ft_small, "已删除本书")
+                    local ok, derr = Download.delete_book(target.bookId)
+                    toast(ft_main, ft_small, ok and "已删除本书"
+                        or ("删除失败: " .. tostring(derr or "未知原因")))
                 end
                 all = Download.list_books()   -- 重扫书目
             end

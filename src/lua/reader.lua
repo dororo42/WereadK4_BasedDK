@@ -50,6 +50,30 @@ local function margin_top()
 end
 local MARGIN_BOTTOM = 44          -- 页脚区（16px 点阵页脚，正文区比旧 56 多 12px/屏）
 
+-- 按字节预算截 UTF-8 前缀（页脚点阵 8px/字节的预算，绝不能劈开汉字）。
+-- utf8_substr 按字符数截——字节预算要先换算成字符数，直接 :sub(1,n) 会出半个字。
+function Reader._clip_utf8_bytes(text, max_bytes)
+    local s = tostring(text or "")
+    local limit = math.max(0, math.floor(tonumber(max_bytes) or 0))
+    if #s <= limit then return s end
+    local chars = 0
+    for _ in s:gmatch("[%z\1-\127\194-\244][\128-\191]*") do chars = chars + 1 end
+    local out = WeRead.utf8_substr(s, chars)
+    while #out > limit do
+        chars = chars - 1
+        if chars <= 0 then return "" end
+        out = WeRead.utf8_substr(s, chars)
+    end
+    return out
+end
+
+-- 测宽失败（face 刚被换掉、wr_ft_width 报错）时降级字节估算，别让提示把阅读打断。
+function Reader._hint_width(font_width, text, fallback_px)
+    local w = font_width and font_width(text)
+    if type(w) == "number" and w >= 0 then return w end
+    return #tostring(text or "") * (fallback_px or 10)
+end
+
 -- 键位表：一处声明，dispatch 只做查表（改键位不动控制流）。
 -- 导出为模块字段，使键位本身可在主机侧被单测钉住（tests/reader_keys_test.lua）——
 -- 键位是用户肌肉记忆的直接对象，值得一个不依赖设备的回归护栏。
@@ -313,11 +337,8 @@ function Reader.open(chapter_text, chapter_title, start_page, assets_dir, opts)
         else
             pg_text = string.format("%d/%d", page, total_pages)
         end
-        local title_text = tostring(chapter_title or "")
-        local max_title_bytes = math.floor((W - 32) / 8) - #pg_text - 3
-        if #title_text > max_title_bytes then
-            title_text = title_text:sub(1, math.max(1, max_title_bytes))
-        end
+        local title_text = Reader._clip_utf8_bytes(chapter_title,
+            math.max(1, math.floor((W - 32) / 8) - #pg_text - 3))
         wr.fb_text(16, H - MARGIN_BOTTOM + 20, title_text, 1, 0xFF)
         wr.fb_text(W - 16 - #pg_text * 8, H - MARGIN_BOTTOM + 20, pg_text, 1, 0xFF)
         wr.fb_quant()

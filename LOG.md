@@ -1,5 +1,20 @@
 # LOG — 动作日志（ub-mode）
 
+### 接手审查批：8 个潜伏缺陷修复（2026-11-28 深夜）
+
+接手后通读 11-28 全天 8 提交的改动，核实并修复 8 个「代码看着对、真机才现形」的缺陷：
+
+1. 🟠 **全书页码缓存签名漏项**：`font_cfg_sig` 只含字号/行距/左右边距，漏了上下边距与字体——两者都改变每页行数。换设置后 pages.json 旧页数继续进 `book_page_pos`，还污染 wpp 自校准（错的总页数比没有更误导）。签名补齐 5 项。
+2. 🟠 **会话续期重试仍带旧 Cookie**：`fetch_chapter_text` 在入口取一次 `auth` 就闭包住，`Auth.renew()` 原子换盘后重试请求逐字节与首次相同（拿 OLDKEY 再试一次），恢复路径形同虚设。两处重试前都 `reload_auth()`。
+3. 🟠 **`save_chapter` 的 mkdir 与写入路径不同源**：目录用裸 id、文件用 `path_safe(id)`；带空格/引号的 bookId 建错目录后 `io.open` 失败（且裸 id 进 `os.execute` 有注入面）。统一到 path_safe。
+4. 🟠 **图片标记名未过 path_safe**：`html_text` 把原始 basename 写进 `\1IMG:` 标记，而落盘名过 path_safe；`img%20a.jpg` 落盘 `img_20a.jpg`，reader 按标记找永远找不到。抽出 `src/lua/lib/pathsafe.lua` 作为唯一决策点，两侧共用。
+5. 🟠 **「检查连接」抹掉登录失效结论**：`Auth.renew()` 开头清 `last_renew_result`，但无 refreshToken 时直接 return——既有 expired 被抹成 nil，菜单把「扫码重新登录」翻回「退出账号」，与屏上提示自相矛盾。无新结论时保留旧结论。
+6. 🟡 **删除失败报成功**：`delete_book` 返回 false 时外观仍 toast「已删除本书」。按返回值报成功/失败。
+7. 🟡 **页脚标题按字节截断劈开 UTF-8**：汉字 3 字节从中间切断出坏字形。新增 `Reader._clip_utf8_bytes`（按字符数换算后回退到字节预算内）。
+8. 🟡 **提示测宽返回 nil 即崩**：`corner_hint` 里 `w + 14` 遇 nil 算术错误，一条提示打断整场阅读。新增 `Reader._hint_width` 降级 10px/字节估算。
+
+**测试**：新增 `tests/takeover_fixes_test.lua`（7 节：签名/落盘/Cookie 两条重试分支/标记同源/登录态/UTF-8/测宽）+ menu_ui 两条（删除失败回执、测宽降级），注册进 run.lua → 28 套全绿。新增 `tools/mut-takeover.sh` 变异 10/10 全杀（每个守卫都有对应变异证明会咬）。既有 47 例变异复跑全杀、树还原一致。
+
 ### Start WeRead (BasedDK) 提到 KUAL 顶层第 1 位（用户：移到上一层）
 
 用户复验后要求：本仓 app 入口从 KOReader 子菜单提到上一层（KUAL 顶层第 1 位）；

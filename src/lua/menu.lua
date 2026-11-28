@@ -307,7 +307,9 @@ end
 -- 小白底盖旧墨迹）+ PARTIAL 部分刷新（快、不闪），背景保持可见，后续重绘覆盖。
 local function corner_hint(text)
     if ft_small then
-        local w = wr.font_width(ft_small, text)
+        -- font_width 在 face 刚被换掉时可能返回 nil,err；测宽失败降级字节估算，
+        -- 不能让一条提示把整个 read_book 打断。
+        local w = Reader._hint_width(function(s) return wr.font_width(ft_small, s) end, text)
         wr.fb_fill(8, wr.fb_h() - 34, w + 14, 26, 0x00)
         wr.fb_text_ft(ft_small, 14, wr.fb_h() - 30, text, 0xFF)
     else
