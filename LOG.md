@@ -1,5 +1,23 @@
 # LOG — 动作日志（ub-mode）
 
+### KUAL 子菜单补本仓入口 + weread only 调至首位（merge 升级为归一化语义）
+
+用户复验两反馈：①WereadK4_BasedDK 的 KUAL 菜单无入口（上轮按澄清删了 weread 独立
+扩展后本仓 app 无处启动）；②「Start weread only」要调到子菜单第一位。
+修复（[src/lua/lib/kual_menu.lua](../src/lua/lib/kual_menu.lua)）：
+- 新增本仓 app 启动项「Start WeRead (BasedDK)」（/mnt/us/weread/start.sh v5 setsid 链，
+  exitmenu:true，ASCII 标签）；
+- 「Start weread only」priority 3→**1** + 数组首位；
+- **merge 从「一次性插入」升级为「归一化」**：同名旧项先移除再按当前定义插目标位——
+  已合并成旧位/旧优先级的设备菜单（迁移初版形态）重跑 deploy 自动归位，无需手工清理。
+设备实测（device lua）：`1 Start weread only p=1 / 2 Start WeRead (BasedDK) p=2 /
+3..8 KOReader 自身条目原样`。
+
+**测试**（27 套全绿）：kual_menu_test 重写六节（两项位次/幂等/旧位归一（真机迁移初版
+形态钉死）/坏输入/空表）。变异 28/28 全杀（M27 模式跟到归一化实现、新增 M29 app 项
+丢失）。**教训复用**：kual_menu_test 的 package.path 已自设可裸跑，但变异脚本的 rc
+检查仍是兜底必需。
+
 ### KUAL 菜单迁移（用户澄清版：Start weread only 入 KOReader 子菜单）+ 继续阅读提示统一
 
 **继续阅读提示统一**（[src/lua/menu.lua](../src/lua/menu.lua)）：loading_hint 重构为
