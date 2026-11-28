@@ -1,9 +1,10 @@
--- shelf.lua — 书架列表视图（gateway /shelf/sync → 最近阅读 10 本 → 五向键导航）。
+-- shelf.lua — 书架列表视图（gateway /shelf/sync → 最近阅读 50 本 · 分页 → 五向键导航）。
 -- 用法：menu.lua 级联进入；也可独立 weread-dyn lua/shelf.lua（登录态必需）。
--- 交互：Up/Down 移动（10 本内回卷），中键选择，Back 返回（返回 nil）；Left/Right 无语义。
+-- 交互：Up/Down 移动（50 本内回卷），Left/Right 翻页，中键选择，Back 返回（返回 nil）。
 -- 为什么仍要拉全量元数据：/shelf/sync **没有分页参数**，一次响应就带回全部书目
--- （真机实测 13.9s / 4.88MB / 10187 本）；"只看最近 10 本"是用户口径，在客户端按
--- readUpdateTime 降序取前 10。元数据必须一次拉全，正文才是按章 spool。
+-- （真机实测 13.9s / 4.88MB / 10187 本）；"只看最近 50 本"是用户口径（2026-11-28，
+-- 原 10 本不够翻），在客户端按 readUpdateTime 降序取前 50、每屏 10 本分页。
+-- 元数据必须一次拉全，正文才是按章 spool。
 
 package.path = "/mnt/us/weread/lua/lib/?.lua;/mnt/us/weread/lua/?.lua;" .. package.path
 
@@ -13,8 +14,8 @@ local Fonts = require("fonts")
 
 local Shelf = {}
 
-local MAX_ITEMS = 10        -- 极简书架：仅显示最近阅读的 10 本（用户口径）
-local ROWS = MAX_ITEMS      -- 单屏 10 行（无翻页）
+local MAX_ITEMS = 50        -- 书架：最近阅读前 50 本（用户口径 2026-11-28，原 10 本）
+local PAGE_ROWS = 10        -- 每屏 10 行，Left/Right 翻页（50 本 = 5 页）
 local ROW_H = 52
 
 -- 最近阅读排序（纯函数，主机单测直接打）：readUpdateTime 降序，0/缺失排最后。
@@ -44,9 +45,11 @@ end
 local function draw_page(books, sel, ft_main, ft_small)
     local W, H = wr.fb_w(), wr.fb_h()
     local n = #books
-    -- 单屏契约：books 已在 run() 里 trim 到 MAX_ITEMS(=ROWS)，行区间恒为 1..n。
-    local first = 1
-    local last = math.min(n, ROWS)
+    -- 分页契约：books 已在 run() 里 trim 到 MAX_ITEMS(=50)，sel 是全集绝对下标，
+    -- 行区间从 sel 所在页导出（每屏 PAGE_ROWS 行）。
+    local page = math.floor((sel - 1) / PAGE_ROWS)
+    local first = page * PAGE_ROWS + 1
+    local last = math.min(n, first + PAGE_ROWS - 1)
 
     wr.fb_fill(0, 0, W, H, 0x00)
     ft_center(ft_main, 14, "书架", 0xFF)
@@ -67,7 +70,10 @@ local function draw_page(books, sel, ft_main, ft_small)
         end
     end
 
-    ft_center(ft_small, H - 44, string.format("最近阅读 %d 本 · 上下移动 中键选择 返回", n), 0xFF)
+    local pages = math.max(1, math.ceil(n / PAGE_ROWS))
+    ft_center(ft_small, H - 44, string.format(
+        "最近阅读 %d 本 · 第%d/%d页 · 上下移动 左右翻页 中键选择 返回",
+        n, page + 1, pages), 0xFF)
     wr.fb_quant()
     wr.fb_refresh(0)
     return last - first + 1
@@ -86,7 +92,7 @@ function Shelf.run()
         books = Shelf.by_recent(books)          -- 最近阅读排序
         local trimmed = {}
         for i = 1, math.min(MAX_ITEMS, #books) do trimmed[i] = books[i] end
-        books = trimmed                         -- 极简：仅前 10 本
+        books = trimmed                         -- 仅最近阅读前 50 本
     end
     if not books then
         Auth.clear_screen("书架拉取失败: " .. tostring(err or "empty"):sub(1, 50))
@@ -130,6 +136,18 @@ function Shelf.run()
         elseif key == "Down" then
             sel = sel + 1
             if sel > #books then sel = 1 end
+            draw_page(books, sel, ft_main, ft_small)
+        elseif key == "Left" then
+            local pages = math.max(1, math.ceil(#books / PAGE_ROWS))
+            local pg = math.floor((sel - 1) / PAGE_ROWS) - 1
+            if pg < 0 then pg = pages - 1 end
+            sel = pg * PAGE_ROWS + 1
+            draw_page(books, sel, ft_main, ft_small)
+        elseif key == "Right" then
+            local pages = math.max(1, math.ceil(#books / PAGE_ROWS))
+            local pg = math.floor((sel - 1) / PAGE_ROWS) + 1
+            if pg > pages - 1 then pg = 0 end
+            sel = pg * PAGE_ROWS + 1
             draw_page(books, sel, ft_main, ft_small)
         elseif key == "Press" then
             selected = books[sel]

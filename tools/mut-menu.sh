@@ -4,7 +4,11 @@
 set -u
 cd /home/doro/WereadK4_BasedDK
 cp src/lua/menu.lua /tmp/menu.orig
-restore() { cp /tmp/menu.orig src/lua/menu.lua; }
+cp src/lua/shelf.lua /tmp/shelf.orig
+restore() {
+  cp /tmp/menu.orig src/lua/menu.lua
+  cp /tmp/shelf.orig src/lua/shelf.lua
+}
 trap restore EXIT
 
 py() {
@@ -21,6 +25,25 @@ EOF
 MUT=/tmp/mut_out.txt
 LOG=/tmp/mut_run.txt
 : > "$MUT"
+# 任意 lua 文件版（shelf 等非 menu 文件）：FILE NAME OLD NEW，跑对应测试套
+run_case_in() {
+  local file="$1" name="$2" old="$3" new="$4"
+  restore
+  if ! out=$(py "$old" "$new" "src/lua/$file"); then
+    echo "$name: PATCH-FAIL $out" >> "$MUT"
+    return
+  fi
+  timeout 120 lua5.1 tests/shelf_ui_test.lua > "$LOG" 2>&1
+  local res first
+  res=$(grep -ac "^FAIL shelf_ui" "$LOG")
+  first=$(grep -a "^FAIL shelf_ui\|RUN-FAIL\|error" "$LOG" | head -1 | cut -c1-110)
+  if [ "${res:-0}" -gt 0 ]; then
+    echo "$name: KILLED ($res fails) :: $first" >> "$MUT"
+  else
+    echo "$name: *** SURVIVED ***" >> "$MUT"
+  fi
+  restore
+}
 run_case() {
   local name="$1" old="$2" new="$3"
   restore
@@ -90,5 +113,13 @@ run_case M22_action_ignores_expired \
 run_case M23_book_opts_dropped \
   '{ on_tick = on_tick, book_before = book_pos.before, book_total = book_pos.total })' \
   '{ on_tick = on_tick })'
+# M24/M25 专测书架 50 本分页（用户口径 2026-11-28 推翻 10 本极简）——shelf.lua 变异
+run_case_in shelf.lua M24_shelf_trim_10 \
+  'local MAX_ITEMS = 50' \
+  'local MAX_ITEMS = 10'
+run_case_in shelf.lua M25_shelf_no_paging \
+  'local page = math.floor((sel - 1) / PAGE_ROWS)' \
+  'local page = 0'
 
-cmp -s /tmp/menu.orig src/lua/menu.lua && echo "RESTORE-OK  tree identical to backup" >> "$MUT" || echo "RESTORE-MISMATCH" >> "$MUT"
+cmp -s /tmp/menu.orig src/lua/menu.lua && cmp -s /tmp/shelf.orig src/lua/shelf.lua \
+  && echo "RESTORE-OK  tree identical to backup" >> "$MUT" || echo "RESTORE-MISMATCH" >> "$MUT"

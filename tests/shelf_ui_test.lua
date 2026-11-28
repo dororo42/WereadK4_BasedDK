@@ -5,10 +5,10 @@
 -- 一帧、不进循环，纯逻辑单测碰不到 UI，两者都漏。本测试把 _G 装上 __index 拦截：
 -- 读未定义全局当场报错，「字段被改名而函数体还在用旧名」这类回归在主机上就死。
 --
--- 极简书架契约（用户口径 2026-11-20「书架极简，仅显示 10 项最近阅读书目即可」）：
--- 书架 = 服务端 books 按 readUpdateTime 降序的**前 10 本**，单屏无翻页；Up/Down
--- 在 10 本内回卷；Press 打开；Back 退出。旧的全量分页契约（10185 本×翻页）已废弃，
--- 由本测试的断言变化强制（旧分页断言见 git 历史）。
+-- 书架契约（用户口径 2026-11-28「书架改为给出最近 50 本」；原 11-20 的 10 本
+-- 极简口径被用户本人推翻）：书架 = 服务端 books 按 readUpdateTime 降序的**前 50 本**，
+-- 每屏 10 行分页；Up/Down 在 50 本内回卷；Left/Right 翻页（末页回卷首页）；
+-- Press 打开；Back 退出。
 --
 -- 契约：suite 返回失败计数（勿 os.exit）。
 
@@ -23,7 +23,8 @@ local function check(cond, msg)
 end
 
 ------------------------------------------------------------------ mock 环境
-local MAX_ITEMS = 10                -- 与 shelf.lua 同口径
+local MAX_ITEMS = 50                -- 与 shelf.lua 同口径
+local PAGE_ROWS = 10                -- 每屏行数（与 shelf.lua 同口径）
 local books = {}                    -- 服务端 books（原始序，非最近阅读序）
 local function set_books(n, with_times)
     books = {}
@@ -124,26 +125,28 @@ local function brief(frame)
 end
 
 ------------------------------------------------------------------ 用例
--- 1) 唯一一屏 = 最近阅读前 10 本（readUpdateTime 降序，非服务端原始序）
---    set_books(10185, times=1000+i) → 最近阅读前 10 本 = 书 n-9..n（n=10185 → 书10176..书10185）
+-- 1) 首屏 = 最近阅读前 50 本的第 1 页（readUpdateTime 降序，非服务端原始序）
+--    set_books(10185, times=1000+i) → 前 50 本 = 书 n-49..n，第 1 页显示书10185..书10176
 script_keys("Back")
 local ok, bid, why = run_shelf()
 check(ok, "Back 退出应无错，实得 " .. tostring(why))
 check(draws >= 1, "至少渲染一帧（实得 " .. draws .. "）")
 local rows = row_titles(frames[1])
-check(#rows == MAX_ITEMS,
-    "极简书架应只画 " .. MAX_ITEMS .. " 行，实得 " .. #rows .. " 行（" .. brief(frames[1]) .. "）")
-check(rows[1] == "书10185" and rows[MAX_ITEMS] == "书10176",
+check(#rows == PAGE_ROWS,
+    "首屏应只画 " .. PAGE_ROWS .. " 行，实得 " .. #rows .. " 行（" .. brief(frames[1]) .. "）")
+check(rows[1] == "书10185" and rows[PAGE_ROWS] == "书10176",
     "应按 readUpdateTime 降序显示（最新在最上）书10185..书10176，实得 " ..
-    tostring(rows[1]) .. "…" .. tostring(rows[MAX_ITEMS]))
+    tostring(rows[1]) .. "…" .. tostring(rows[PAGE_ROWS]))
 local foot = brief(frames[1])
 local caption = table.concat(frames[1], "|")
-check(caption:find("最近阅读 10 本", 1, true) ~= nil,
-    "页脚应显示最近阅读口径，实得 " .. foot)
-check(caption:find("翻页", 1, true) == nil,
-    "极简书架不得提示翻页，实得 " .. foot)
+check(caption:find("最近阅读 50 本", 1, true) ~= nil,
+    "页脚应显示最近阅读 50 本口径，实得 " .. foot)
+check(caption:find("第1/5页", 1, true) ~= nil,
+    "50 本按每屏 10 行应提示第1/5页，实得 " .. foot)
+check(caption:find("左右翻页", 1, true) ~= nil,
+    "分页契约必须提示左右翻页，实得 " .. foot)
 
--- 2) Up/Down 在 10 本内回卷（末本再 Down → 第 1 本）
+-- 2) Up/Down 在 50 本内回卷（首本再 Up → 第 50 本；Down×2 选中第 3 行）
 script_keys("Down", "Down", "Press")
 ok, bid, why = run_shelf()
 check(ok, "Down×2+Press 应无错，实得 " .. tostring(why))
@@ -151,13 +154,23 @@ check(bid == "B10183", "两次 Down 应选中第 3 行（书10183），实得 " 
 script_keys("Up", "Press")
 ok, bid, why = run_shelf()
 check(ok, "Up+Press 应无错，实得 " .. tostring(why))
-check(bid == "B10176", "首屏 Up 应回卷到屏内最末（书10176），实得 " .. tostring(bid))
+check(bid == "B10136", "首本 Up 应回卷到第 50 本（书10136），实得 " .. tostring(bid))
 
--- 3) Left/Right 在极简契约下无分页语义：不影响选择（单屏）
+-- 3) Right 翻页：第 2 页首行 = 最近第 11 本（书10175），**绘制帧必须跟着翻**；
+--    末页再 Right 回卷首页
 script_keys("Right", "Press")
 ok, bid, why = run_shelf()
 check(ok, "Right+Press 应无错，实得 " .. tostring(why))
-check(bid == "B10185", "Right 不得改变选择（单屏无翻页），实得 " .. tostring(bid))
+check(bid == "B10175", "Right 应跳到第 2 页首行（书10175），实得 " .. tostring(bid))
+local page2 = row_titles(frames[#frames])   -- 末帧 = Right 后的重绘帧
+check(page2[1] == "书10175" and #page2 == PAGE_ROWS,
+    "Right 后屏幕必须绘制第 2 页（书10175..书10166），实得 "
+    .. tostring(page2[1]) .. "/" .. tostring(#page2))
+script_keys("Left", "Press")
+ok, bid, why = run_shelf()
+check(ok, "Left+Press 应无错，实得 " .. tostring(why))
+check(bid == "B10145", "首页 Left 应回卷到末页首行（书10145，list_loop 同款回卷），实得 "
+    .. tostring(bid))
 
 -- 4) 不足 10 本（4 本）：只画实际本数
 set_books(4, true)
