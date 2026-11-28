@@ -31,10 +31,17 @@ local calls = {}                  -- 各桩被怎么调的流水账
 local font_fail = {}              -- path → true 表示 freetype 打不开
 local dl_result                   -- 下一批 Download.book 的返回值覆盖 {chapters, err, stats}
 local reader_ret                  -- 下一次 Reader.open 的返回值覆盖
+local reader_ret_seq              -- Reader.open 依序取用的返回队列（跨章连击用）
+local reader_on_tick              -- reader.open 第 5 参捕获的 on_tick 闭包（rt tick 用例直调）
+local dl_sess                     -- 注入 Download.new_session 的返回值（psvts=nil=纯缓存会话）
+local ensure_psvts_ret            -- ensure_session_psvts 桩的补抽结果（nil=抽不到）
 local sync_remote_ret, sync_remote_err
 local sync_target_ret, sync_target_err
 local sync_side, sync_why
 local last_book_id, last_rec
+local dl_books, dl_chs              -- 已下载 browse 的桩数据（须先于 download 桩声明）
+local dl_manifest                   -- load_manifest 桩的返回值（书名根因用例翻它）
+local shelf_books                   -- get_shelf 桩返回的书列表（书名 shelf 回退用例翻它）
 
 local function keys_of(t)
     local n = {}
@@ -187,7 +194,7 @@ stub("api", {
     has_login = function() return api_logged_in end,
     load_auth = function() return { account = { name = "测试号" }, cookies = {} } end,
     BASE_URL = "https://weread.qq.com",
-    get_shelf = function() return { books = {} } end,
+    get_shelf = function() return { books = shelf_books } end,
 })
 local auth_status_ret = "已登录"
 local auth_login_ret, auth_logout_ret
@@ -224,7 +231,6 @@ stub("auth", {
     end,
 })
 stub("shelf", { run = function() calls[#calls + 1] = { f = "shelf" }; return "B77" end })
-stub("downloaded", { browse = function() calls[#calls + 1] = { f = "dl_browse" } end })
 stub("log", {
     errors = 0,
     info = function() end,
@@ -242,9 +248,13 @@ stub("progress", {
     end,
 })
 stub("report", {
-    send_reading = function(_o, secs) return math.ceil((secs or 0) / 30) end,
+    send_reading = function(o, secs)
+        calls[#calls + 1] = { f = "send_reading", secs = secs, psvts = o.psvts }
+        return math.ceil((secs or 0) / 30)
+    end,
     send = function(o)
-        calls[#calls + 1] = { f = "report_send", idx = o.chapter_idx, page = o.page }
+        calls[#calls + 1] = { f = "report_send", idx = o.chapter_idx, page = o.page,
+            psvts = o.psvts }
         return { accepted = true, percent = 63 }
     end,
     -- 桩只回一个"看得懂"的百分比；断言打在 menu 传进来的参数上（不在此复制公式）。
@@ -266,10 +276,53 @@ stub("download", {
         for i, c in ipairs(chs) do if c.chapterIdx == idx then return i end end
     end,
     ensure_chapter = function() return "正文正文正文" end,
-    new_session = function() return { psvts = "ps", pclts = "pc", token = "tk" } end,
+    new_session = function()
+        -- dl_sess 可注入「纯缓存会话」形态（psvts=nil）；默认维持有 psvts 的旧形态
+        if dl_sess then return dl_sess end
+        return { psvts = "ps", pclts = "pc", token = "tk" }
+    end,
+    -- rt 懒抽（menu 上报前补抽 psvts）：桩记录调用次数并按注入值填回会话
+    ensure_session_psvts = function(_b, s)
+        calls[#calls + 1] = { f = "ensure_psvts" }
+        s.tried = true
+        if ensure_psvts_ret then
+            s.psvts, s.pclts, s.token = ensure_psvts_ret, "pc2", "tk2"
+            return s.psvts, nil
+        end
+        return nil, "no-psvts"
+    end,
     is_spooled = function() return false end,
-    save_manifest = function(_b, _title, _chs) end,
-    list_books = function() return {} end,
+    save_manifest = function(id, title, chs2, author, title_ok)
+        calls[#calls + 1] = { f = "save_manifest", id = id, title = title,
+            n = chs2 and #chs2 or 0, author = author, title_ok = title_ok }
+        return true
+    end,
+    -- 书名/章节名分界（resolve_book_title 用）：真比较——manifest 题名撞目录章名即嫌疑
+    title_in_catalog = function(t, chs)
+        t = tostring(t or "")
+        if t == "" then return false end
+        for _, c in ipairs(chs or {}) do
+            if tostring(c.title or "") == t then return true end
+        end
+        return false
+    end,
+    load_manifest = function(_id) return dl_manifest end,
+    list_books = function()
+        calls[#calls + 1] = { f = "dl_list_books" }
+        return dl_books
+    end,
+    list_downloaded_chapters = function(_id)
+        calls[#calls + 1] = { f = "dl_list_chs" }
+        return dl_chs
+    end,
+    delete_book = function(id)
+        calls[#calls + 1] = { f = "dl_delete_book", id = id }
+        return true
+    end,
+    delete_all = function()
+        calls[#calls + 1] = { f = "dl_delete_all" }
+        return true
+    end,
     asset_dir = function(_b, _uid) return "/tmp/stub_assets" end,
     book = function(_b, count, from, cb)
         calls[#calls + 1] = { f = "dl_book", count = count, from = from }
@@ -306,13 +359,27 @@ stub("sync", {
     end,
 })
 stub("reader", {
-    open = function(_body, title, start)
+    open = function(_body, title, start, _dir, opts)
         calls[#calls + 1] = { f = "reader_open", start = start, title = title }
-        local r = reader_ret
-        reader_ret = nil
+        reader_on_tick = opts and opts.on_tick or nil
+        local r
+        if reader_ret_seq then
+            r = table.remove(reader_ret_seq, 1)   -- 队列耗尽 → nil → 默认 exit
+        else
+            r = reader_ret
+            reader_ret = nil
+        end
         return r or { page = 2, total_pages = 9, action = "exit" }
     end,
 })
+
+-- downloaded 用真实模块（离线跨章续读/删除入口是本轮修复对象），依赖全走上面的桩；
+-- epub 只在导出分支被调，本套件不驱动——放个会报错的桩。安装必须晚于全部依赖桩
+-- （downloaded 在加载期捕获模块引用）。
+stub("epub", { export = function() error("epub.export 不该在本套件被调", 0) end })
+package.loaded.downloaded = nil
+local RealDownloaded = require("downloaded")
+stub("downloaded", RealDownloaded)
 
 ------------------------------------------------------------------ 严格全局
 setmetatable(_G, {
@@ -338,11 +405,17 @@ local function reset_state()
     sync_target_ret, sync_target_err = nil, nil
     sync_side, sync_why = "local", "same"
     reader_ret, dl_result = nil, nil
+    reader_ret_seq = nil
+    reader_on_tick, dl_sess = nil, nil
+    ensure_psvts_ret = "ps2"
     poll0_key = nil
     auth_status_ret = "已登录"
     api_logged_in = true
     auth_login_ret, auth_logout_ret = nil, nil
     last_book_id, last_rec = nil, nil
+    dl_books, dl_chs = {}, {}
+    dl_manifest = { title = "B77真书名", author = "B77作者" }
+    shelf_books = {}
 end
 local function reading_state()
     last_book_id = "B77"
@@ -491,12 +564,14 @@ check(txt:find("已选择") == nil, "同步进度不得退化成「已选择」�
 check(txt:find("same") ~= nil, "手动同步必须回报判异结果，实得 " .. txt:sub(1, 200))
 Config.set("progress_sync", true)
 
--- 7b) 「已下载」入口：中键进 Downloaded.browse（离线浏览，不触网）
+-- 7b) 「已下载」入口：真实 Downloaded.browse（跨章续读/删除入口的宿主）——空库=离线提示
 reset_state()
 keys("Down", "Down", "Press")               -- 第 3 项 → 已下载
 ok, err = run_menu()
 check(ok, "已下载入口应跑通，实得 " .. tostring(err))
-check(count_of("dl_browse") == 1, "中键已下载必须进 Downloaded.browse")
+check(count_of("dl_list_books") >= 1, "中键已下载必须进 Downloaded.browse")
+check(frames_matching("暂无下载内容") >= 1, "空库应显示离线提示，实得 "
+    .. frames_matching("暂无下载内容"))
 
 -- 7c) 「运行状态」入口：状态屏（内存/堆/spool 占用/错误计数/app.log 尾部）
 reset_state()
@@ -611,6 +686,201 @@ check(txt:find("扫码重新登录", 1, true) ~= nil, "未登录时同一位置�
 check(txt:find("登录成功: 新号", 1, true) ~= nil, "登录成功要有回执，实得 " .. txt:sub(-200))
 check(txt:find("退出账号", 1, true) ~= nil, "登录成功后同一位置应翻转为「退出账号」")
 check(txt:find("测试号", 1, true) ~= nil, "登录后主菜单应显示新账号名")
+
+-- 15) 书名根因：progress.title 是章节名（历史污染源——真机三本书的「已下载」被写成
+--     「封面/序/书名页」），manifest 书名必须来自 manifest/shelf，不得再从 progress 抄
+reset_state()
+reading_state()
+last_rec.title = "第3章"                    -- 污染形态：progress 记的是章节名
+keys("Press")                                -- 继续阅读
+ok, err = run_menu()
+check(ok, "书名根因路径应跑通，实得 " .. tostring(err))
+local sm = call_of("save_manifest")
+check(sm ~= nil, "read_book 必须写 manifest")
+check(sm.title == "B77真书名",
+    "manifest 书名必须来自 manifest/shelf，不得用 progress 章节名「第3章」，实得 "
+    .. tostring(sm and sm.title))
+check(sm.author == "B77作者", "manifest 作者应保留（epub dc:creator 数据源），实得 "
+    .. tostring(sm and sm.author))
+
+-- 15b) 无 manifest 时退 shelf → 都没有才退 bookId（章节名在任何分支都不入 manifest）
+reset_state()
+reading_state()
+last_rec.title = "第3章"
+dl_manifest = nil                            -- 无 manifest → 走 shelf 查名
+keys("Press")
+ok, err = run_menu()
+check(ok, "书名 shelf 回退应跑通，实得 " .. tostring(err))
+sm = call_of("save_manifest")
+check(sm ~= nil and sm.title == "B77",
+    "无 manifest 且 shelf 无名时回退 bookId（绝不回退章节名），实得 "
+    .. tostring(sm and sm.title))
+
+-- 15c) manifest 题名本身就是章节名（真机污染形态：title_in_catalog 命中）→
+--      manifest 分支作废，退 shelf 查名；嫌疑书名的 manifest 值一个字都不许进 manifest
+reset_state()
+reading_state()
+last_rec.title = "第3章"
+dl_manifest = { title = "第1章", author = nil }   -- 第1章 = CAT[1] 目录章名 → 嫌疑
+shelf_books = { { bookId = "B77", title = "B77上架名", author = "上架作者" } }
+keys("Press")
+ok, err = run_menu()
+check(ok, "嫌疑书名 shelf 回退应跑通，实得 " .. tostring(err))
+sm = call_of("save_manifest")
+check(sm ~= nil and sm.title == "B77上架名",
+    "manifest 题名撞目录章名时必须退 shelf 真书名，实得 " .. tostring(sm and sm.title))
+check(sm ~= nil and sm.author == "上架作者",
+    "shelf 回退分支作者一并落盘，实得 " .. tostring(sm and sm.author))
+
+-- 15d) manifest 题名与章名同形但已被 shelf 确认（title_ok，散文集《我为什么写作》
+--      形态，真机探针实证）→ 直接采用 manifest 题名，确认位随 save_manifest 传下去
+reset_state()
+reading_state()
+dl_manifest = { title = "第1章", author = "同形作者", title_ok = true }
+keys("Press")
+ok, err = run_menu()
+check(ok, "title_ok 同形书名应跑通，实得 " .. tostring(err))
+sm = call_of("save_manifest")
+check(sm ~= nil and sm.title == "第1章",
+    "title_ok 的 manifest 题名应直接采用（不退 shelf），实得 " .. tostring(sm and sm.title))
+check(sm ~= nil and sm.title_ok == true,
+    "书名确认位必须传给 save_manifest，实得 " .. tostring(sm and sm.title_ok))
+
+-- 16) 已下载离线阅读跨章续读：读完一章 next_chapter 自动进下一已下载章并从第 1 页起，
+--     每次离章都落盘进度（真机投诉：读完一章直接被踢回列表，下一章不加载）
+reset_state()
+reading_state()
+dl_books = { { bookId = "B77", title = "B77真书名", chapters_total = 3,
+               chapters_down = 2, bytes = 2048, last_download = 1 } }
+dl_chs = {
+    { chapterIdx = 10, chapterUid = "u10", title = "第10章", text = "正文十" },
+    { chapterIdx = 12, chapterUid = "u12", title = "第12章", text = "正文十二" },
+}
+reader_ret_seq = {                       -- 两次 open 都 next_chapter → 打中末章边界
+    { page = 5, total_pages = 9, action = "next_chapter" },
+    { page = 2, total_pages = 9, action = "next_chapter" },
+}
+keys("Down", "Down", "Press",               -- 主菜单 → 已下载（第 3 项）
+     "Press",                                -- 书目第 1 行
+     "Down", "Down", "Press")                -- 章列表：动作行 2 行在前，第 10 章 = 第 3 行
+ok, err = run_menu()
+check(ok, "跨章续读应跑通，实得 " .. tostring(err))
+local opens = {}
+for _, c in ipairs(calls) do if c.f == "reader_open" then opens[#opens + 1] = c end end
+check(#opens == 2, "next_chapter 应自动打开下一章（共 2 次 open），实得 " .. #opens)
+check(opens[1] and opens[1].title == "第10章" and opens[1].start == 3,
+    "首章应恢复进度页码（rec.page=3），实得 " .. tostring(opens[1] and opens[1].start))
+check(opens[2] and opens[2].title == "第12章" and opens[2].start == 1,
+    "续章必须从第 1 页起，实得 " .. tostring(opens[2] and opens[2].start)
+    .. "/" .. tostring(opens[2] and opens[2].title))
+local psets = {}
+for _, c in ipairs(calls) do if c.f == "progress_set" then psets[#psets + 1] = c end end
+check(#psets >= 2, "每次离章都要落盘进度，实得 " .. #psets .. " 次")
+check(psets[1] and psets[1].idx == 10 and psets[1].page == 5 and psets[1].total == 9,
+    "首章离章进度（ch10 p5/9）必须落盘，实得 "
+    .. tostring(psets[1] and (psets[1].idx .. "/" .. psets[1].page .. "/" .. psets[1].total)))
+check(psets[#psets] and psets[#psets].idx == 12 and psets[#psets].page == 2,
+    "续章离章进度（ch12）必须落盘，实得 "
+    .. tostring(psets[#psets] and (psets[#psets].idx .. "/" .. psets[#psets].page)))
+check(all_text():find("已是最后一章（已下载范围）", 1, true) ~= nil,
+    "已下载范围末章必须如实说明边界，不得静默回列表")
+
+-- 16b) prev_chapter 跨章回退：负页码 = 上一章末页（reader.lua 约定），回退后进度照落
+reset_state()
+reading_state()
+dl_books = { { bookId = "B77", title = "B77真书名", chapters_total = 3,
+               chapters_down = 2, bytes = 2048, last_download = 1 } }
+dl_chs = {
+    { chapterIdx = 10, chapterUid = "u10", title = "第10章", text = "正文十" },
+    { chapterIdx = 12, chapterUid = "u12", title = "第12章", text = "正文十二" },
+}
+reader_ret = { page = 2, total_pages = 9, action = "prev_chapter" }
+keys("Down", "Down", "Press",               -- 主菜单 → 已下载（第 3 项）
+     "Press",                                -- 书目第 1 行
+     "Down", "Down", "Down", "Press")        -- 章列表第 4 行 = 第 12 章
+ok, err = run_menu()
+check(ok, "prev 跨章回退应跑通，实得 " .. tostring(err))
+opens = {}
+for _, c in ipairs(calls) do if c.f == "reader_open" then opens[#opens + 1] = c end end
+check(#opens == 2, "prev_chapter 应回退打开上一章（共 2 次 open），实得 " .. #opens)
+check(opens[1] and opens[1].title == "第12章" and opens[1].start == 1,
+    "从章列表进入第 12 章应从第 1 页起，实得 "
+    .. tostring(opens[1] and (opens[1].title .. "/" .. opens[1].start)))
+check(opens[2] and opens[2].title == "第10章" and opens[2].start == -1,
+    "回退上一章必须用负页码（上一章末页约定），实得 "
+    .. tostring(opens[2] and (opens[2].title .. "/" .. opens[2].start)))
+psets = {}
+for _, c in ipairs(calls) do if c.f == "progress_set" then psets[#psets + 1] = c end end
+check(psets[2] and psets[2].idx == 10 and psets[2].page == 2,
+    "回退后的上一章离章进度必须落盘，实得 "
+    .. tostring(psets[2] and (psets[2].idx .. "/" .. psets[2].page)))
+
+-- 17) 单独删除：动作行前置到章列表顶部（真机 72 章的书里沉底的动作行等于不存在）
+reset_state()
+dl_books = { { bookId = "B77", title = "B77真书名", chapters_total = 3,
+               chapters_down = 2, bytes = 2048, last_download = 1 } }
+dl_chs = {
+    { chapterIdx = 10, chapterUid = "u10", title = "第10章", text = "正文十" },
+    { chapterIdx = 12, chapterUid = "u12", title = "第12章", text = "正文十二" },
+}
+keys("Down", "Down", "Press",
+     "Press",                                -- 进入书
+     "Down", "Press",                        -- 章列表第 2 行 = 删除本书下载
+     "Press")                                -- 确认屏中键
+ok, err = run_menu()
+check(ok, "删除本书应跑通，实得 " .. tostring(err))
+local dbook = call_of("dl_delete_book")
+check(dbook ~= nil and dbook.id == "B77", "确认后必须删整书，实得 "
+    .. tostring(dbook and dbook.id))
+txt = all_text()
+check(txt:find("删除本书下载", 1, true) ~= nil, "章列表必须看得见删除入口")
+check(txt:find("删除《B77真书名》", 1, true) ~= nil, "破坏性确认必须写明书名")
+check(txt:find("已删除本书", 1, true) ~= nil, "删除要有回执")
+
+-- 18) rt 离章上报懒抽 psvts：缓存命中的会话没有 psvts（真机 11-23/11-24 实证
+--     整场 NO-PSVTS、App 时长页不涨）。离章有余量时长时必须补抽，上报拿到的
+--     必须是补抽后的 psvts；0 秒离章无上报内容，不得为此发网络。
+reset_state()
+reading_state()
+dl_sess = { psvts = nil, perr = nil, tried = false }   -- 纯缓存会话形态
+reader_ret = { page = 2, total_pages = 9, action = "exit", reading_seconds = 45 }
+keys("Press")                            -- 继续阅读（第 1 项）
+ok, err = run_menu()
+check(ok, "缺 psvts 会话应跑通，实得 " .. tostring(err))
+check(count_of("ensure_psvts") == 1, "有余量时长离章必须补抽一次 psvts，实得 "
+    .. count_of("ensure_psvts"))
+local srs = {}
+for _, c in ipairs(calls) do if c.f == "send_reading" then srs[#srs + 1] = c end end
+check(srs[1] and srs[1].psvts == "ps2", "离章上报必须拿到补抽后的 psvts，实得 "
+    .. tostring(srs[1] and srs[1].psvts))
+check(srs[1] and srs[1].secs == 45, "余量时长必须原样交给上报，实得 "
+    .. tostring(srs[1] and srs[1].secs))
+
+-- 18b) tick 路径懒抽：tick 只在 ≥30s 真实停留时触发，首 tick 补抽一次，
+--      同会话后续 tick 不得再发网络（tried 单次语义）。
+reset_state()
+reading_state()
+dl_sess = { psvts = nil, perr = nil, tried = false }
+reader_ret = { page = 1, total_pages = 9, action = "exit", reading_seconds = 0 }
+keys("Press")
+ok, err = run_menu()
+check(ok, "0 秒离章应跑通，实得 " .. tostring(err))
+check(count_of("ensure_psvts") == 0, "0 秒离章无上报内容，不得补抽，实得 "
+    .. count_of("ensure_psvts"))
+local tick = reader_on_tick
+check(tick ~= nil, "reader.open 应回传 on_tick 闭包")
+tick(3, 9, 30)
+tick(5, 9, 30)
+check(count_of("ensure_psvts") == 1, "首 tick 补抽一次，第二 tick 不得再发网络，实得 "
+    .. count_of("ensure_psvts"))
+local sends = {}
+for _, c in ipairs(calls) do if c.f == "report_send" then sends[#sends + 1] = c end end
+check(sends[1] and sends[1].psvts == "ps2", "tick 上报必须带补抽到的 psvts，实得 "
+    .. tostring(sends[1] and sends[1].psvts))
+check(sends[2] and sends[2].psvts == "ps2", "第二 tick 用会话里已填的 psvts，实得 "
+    .. tostring(sends[2] and sends[2].psvts))
+check(sends[1] and sends[1].page == 3 and sends[2] and sends[2].page == 5,
+    "tick 上报的页码应是触发翻页那一页")
 
 ------------------------------------------------------------------ 还原
 setmetatable(_G, nil)

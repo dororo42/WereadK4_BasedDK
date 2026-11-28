@@ -1,9 +1,10 @@
 -- downloaded.lua — 已下载书目浏览（书 → 章 → 阅读），主菜单「已下载」入口。
 --
 -- 数据源：Download.list_books()（books/<id>/manifest.json + spool 文件）——
--- **纯离线**，不触网不登录。流程：书列表 → 章列表（已下载的章）→ Reader 单章阅读。
--- 跨章导航在此层（Back 回章列表 → 回书列表 → 回主菜单），不复用 read_book 的
--- 章间续读（那是书架在线流程）。
+-- **纯离线**，不触网不登录（唯一例外：书目信息缺失/被污染时的在线回填）。
+-- 流程：书列表 → 章列表（动作行前置 + 已下载的章）→ Reader 单章阅读；
+-- 离线跨章续读在本层（next/prev 只在已下载章内推进；在线口径的跨章决策在
+-- menu.read_book）。
 --
 -- UI 复用 menu.lua 的字体句柄由调用方传入（ft_main/ft_small/text），保持单一渲染决策。
 
@@ -146,14 +147,16 @@ end
 -- 旧书回填（manifest 体系之前落的 spool 只有书号）：shelf 查书名 + catalog 拉
 -- 目录 → save_manifest。一次性（manifest 落盘后 list_books 不再报缺）；未登录或
 -- 任一网络失败 → 静默保留现状（title=id），离线浏览不因此不可用。
+-- 嫌疑书（title_suspect：manifest 书名与自己的章节同名——历史上 progress.title 被
+-- 当书名写进 manifest，真机三本书显示成「封面/序/书名页」）同样回填自愈。
 -- notify(msg) 用于过程提示（browse 传屏提示；主机测试传 nil）。
 function DL._backfill(all, notify)
     local missing = {}
     for _, b in ipairs(all) do
-        -- 触发条件不止"没有章数"：标题缺失（空或就是 bookId 本身）同样要回填。
-        -- 真机实证：CB_ 型书的 manifest 有 72 章、标题却是 bookId 原文，旧条件永不触发。
+        -- 触发条件：没有章数、标题缺失（空或就是 bookId）、书名疑似章节名污染。
         local title = tostring(b.title or "")
-        if (b.chapters_total or 0) == 0 or title == "" or title == tostring(b.bookId) then
+        if (b.chapters_total or 0) == 0 or title == "" or title == tostring(b.bookId)
+            or b.title_suspect then
             missing[#missing + 1] = b
         end
     end
@@ -171,7 +174,9 @@ function DL._backfill(all, notify)
         if title ~= "" and title ~= tostring(b.bookId) then
             local chapters = Download.fetch_catalog(b.bookId)
             if chapters and #chapters > 0 then
-                Download.save_manifest(b.bookId, title, chapters)
+                -- 第 5 参 title_ok：shelf 是服务器真值，确认后合法同形书名（散文集
+                -- 书名=章名）不再永久背嫌疑、不再每轮 browse 重跑回填
+                Download.save_manifest(b.bookId, title, chapters, s.author, true)
                 Log.info("backfill manifest: " .. b.bookId .. " " .. title)
                 done = done + 1
             end
@@ -274,14 +279,19 @@ function DL.browse()
             end
             all = Download.list_books()      -- 重扫（可能已空）
         else
-            -- 层 2：该书已下载章节 + 删除本书动作行
+            -- 层 2：动作行（导出/删除）放最前——真机 72 章的书里，动作行沉底
+            -- 等于不存在（用户实证：只看到批量删除，找不到单独删除）。
             local chs = Download.list_downloaded_chapters(book.bookId)
             if #chs == 0 then
                 toast(ft_main, ft_small, "该书无已下载章节")
             else
-                local ch_entries = DL._chapter_entries(chs)
-                ch_entries[#ch_entries + 1] = { label = "─ 导出整本 epub", action = "export" }
-                ch_entries[#ch_entries + 1] = { label = "─ 删除本书下载", action = "del_book" }
+                local ch_entries = {
+                    { label = "─ 导出整本 epub", action = "export" },
+                    { label = "─ 删除本书下载", action = "del_book" },
+                }
+                for _, e in ipairs(DL._chapter_entries(chs)) do
+                    ch_entries[#ch_entries + 1] = e
+                end
                 local sel_ch = list_loop(ft_main, ft_small, ch_entries,
                     book.title .. " · 已下载 " .. #chs .. " 章")
                 if sel_ch then
@@ -301,13 +311,44 @@ function DL.browse()
                         end
                         all = Download.list_books()   -- 重扫书目
                     else
-                        local c = entry.chapter
+                        -- 离线跨章续读：next/prev 在已下载章列表内推进，离章即落盘
+                        -- 进度（在线口径的跨章决策在 menu.read_book；本层下一章没下载
+                        -- 就如实说，绝不静默把用户踢回列表——真机实证的投诉）。
+                        local pos
+                        for i, c in ipairs(chs) do
+                            if c.chapterIdx == entry.chapter.chapterIdx then pos = i break end
+                        end
                         local rec = Progress.get(book.bookId)
-                        local page = (rec and rec.chapter_idx == c.chapterIdx and rec.page) or 1
-                        Log.info(string.format("offline open: %s ch%d", book.bookId, c.chapterIdx))
-                        -- 资产目录以 chapterUid 为键：不传它，离线打开的章永远没有图片
-                        Reader.open(c.text, c.title, page,
-                            c.chapterUid and Download.asset_dir(book.bookId, c.chapterUid) or nil)
+                        local page = (rec and rec.chapter_idx == entry.chapter.chapterIdx
+                            and rec.page) or 1
+                        while pos and chs[pos] do
+                            local c = chs[pos]
+                            Log.info(string.format("offline open: %s ch%d",
+                                book.bookId, c.chapterIdx))
+                            local ret = Reader.open(c.text, c.title, page,
+                                c.chapterUid and Download.asset_dir(book.bookId, c.chapterUid)
+                                    or nil)
+                            if not ret then break end
+                            Progress.set(book.bookId, c.chapterIdx, ret.page, c.title,
+                                ret.total_pages)
+                            if ret.action == "next_chapter" then
+                                if pos >= #chs then
+                                    toast(ft_main, ft_small, "已是最后一章（已下载范围）")
+                                    break
+                                end
+                                pos = pos + 1
+                                page = 1
+                            elseif ret.action == "prev_chapter" then
+                                if pos <= 1 then
+                                    page = 1            -- 已是首章：停在首页
+                                else
+                                    pos = pos - 1
+                                    page = -1           -- 负数 = 上一章末页（reader.lua 约定）
+                                end
+                            else
+                                break                   -- exit / quickmenu / toc → 回列表
+                            end
+                        end
                     end
                 end
             end

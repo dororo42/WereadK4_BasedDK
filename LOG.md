@@ -1,5 +1,45 @@
 # LOG — 动作日志（ub-mode）
 
+### 已下载四问题修复批次收尾 + 设备日志核出两修复（rt 缺 psvts / 同形书名永久嫌疑）
+
+orbital_handoff 接手 11-23 批次（书名根因+跨章续读+删除入口前置+epub 核实，当时设备掉线
+验证停摆）。设备回网后收尾部署与探针，**核实设备 app.log 时核出两个真问题并修复**。
+
+**核出的两个问题**（设备 app.log 11-23/11-24 会话实证）：
+1. `rt exit: Ns -> nil chunk(s) (NO-PSVTS)` 三连：纯缓存阅读整场时长不上报。根因
+   （[src/lua/download.lua](../src/lua/download.lua)）：`ensure_chapter` 缓存命中路径零网络
+   （有意设计），会话里 psvts 恒 nil，而 rt 上报没有它就是匿名写（report.lua 拒发纪律）——
+   只有恰逢有网络下载的会话才碰巧带上 psvts。修复：导出
+   `Download.ensure_session_psvts`（复用 session_psvts 的 tried 单次语义，失败不重试），
+   [src/lua/menu.lua](../src/lua/menu.lua) 在 tick（≥30s 真实停留才触发）与离章（有余量
+   时长才触发）两处上报前懒补——不给翻页/纯浏览路径加网络。
+2. 合法同形书名永久嫌疑：自愈探针实证《我为什么写作》（奥威尔散文集，书名=章名）healed
+   后仍 suspect=true → `_backfill` 每次进「已下载」都白跑 shelf+catalog 两趟网络并闪
+   「正在补全书目信息」。修复：manifest 增 `title_ok` 确认位（shelf 真值确认即落盘，
+   [src/lua/download.lua](../src/lua/download.lua) save_manifest 第 5 参；
+   list_books 嫌疑计算与 menu.resolve_book_title 合格性检查同尺豁免；
+   [src/lua/lib/downloaded.lua](../src/lua/lib/downloaded.lua) 自愈写入带确认位）。
+   旧 manifest 无此字段语义不变。
+
+**收尾验证**（11-23 批次遗留的设备步骤全部补齐）：部署+smoke 两轮全绿（PIXEL-CHECK
+PASS/EXIT=0）；heal-probe：BEFORE 5 本污染（含「埃塞克斯的鹰」实为《游隼》章名）→
+healed=5 → AFTER 全部真书名+作者，title_ok 版重跑 BEFORE 仅剩同形 1 本 → healed=1 →
+AFTER 7 本全 suspect=false（下次浏览零回填网络）；epub-probe：《雪豹》72 章导出 1.9MB，
+epub_check 双书全 PASS（mimetype store/opf dc:creator/nav+ncx 双 TOC/spine 对齐/无 0 字节）；
+rt-psvts-probe（新，kit 内）：nil → 补抽 23B → tried 单次第二次不重发。
+
+**测试**（26 套全绿）：download_list_test §7d（ensure_session_psvts 三态：成功填三元组/
+失败不伪造/tried 单次）+ §7e（title_ok 落盘+嫌疑豁免+旧字段语义不变）；
+downloaded_test §2d（同形自愈带确认位+已确认书不再触网）；menu_ui_test 新增 15d（title_ok
+同形直接采用+确认位传递）、18（离章懒抽一次+上报拿补抽 psvts）、18b（0 秒离章不补抽/
+首 tick 补抽一次/第二 tick 用会话值）。变异验证 33 例全杀：mut-menu.sh 19/19（M14/M15
+模式串跟到现行代码，新增 M16/M17 懒抽两路、M18/M19 title_ok 两路）+
+mut-dl-batch.sh 14/14（X2 模式串跟到现行代码，新增 X10/X11 懒抽、X12/X13/X14 title_ok）。
+
+**待用户真机复验**：书目书名（7 本应全显真书名）、删除入口（章列表首部）、跨章续读
+（读完一章右键进下一章）、epub 导出可用、**App 时长页**（在线缓存阅读后时长应开始上涨——
+本轮 NO-PSVTS 修复的直接观测面）。
+
 ### 图片错位/裁剪/遮挡双根因修复 + 设置新增「退出账号 / 扫码重新登录」同位入口
 
 用户报阅读页图片「位置不对、有裁剪、有遮挡」；另要求设置里加退出账号与重新刷码入口

@@ -73,8 +73,8 @@ local function run()
         calls[#calls + 1] = { f = "catalog", id = id }
         return { { chapterIdx = 1, chapterUid = "u1", title = "一", wordCount = 1 } }
     end
-    package.loaded.download.save_manifest = function(id, title, chs2)
-        calls[#calls + 1] = { f = "save", id = id, title = title, n = #chs2 }
+    package.loaded.download.save_manifest = function(id, title, chs2, author)
+        calls[#calls + 1] = { f = "save", id = id, title = title, n = #chs2, author = author }
         return true
     end
     local Api = require("api")
@@ -118,6 +118,50 @@ local function run()
     local saved_cb
     for _, c in ipairs(calls) do if c.f == "save" then saved_cb = c end end
     check(saved_cb and saved_cb.title == "图片书", "应写入 shelf 里的真书名")
+
+    -- 2c) 嫌疑书名（manifest 书名与自己的章节同名——progress.title 污染的史前形态，
+    --     真机三本书显示成「封面/序/书名页」）→ 同样触发回填自愈，并写入作者
+    calls = {}
+    Api.get_shelf = function()
+        return { books = { { bookId = "606", title = "真正的书名", author = "某作者" } } }
+    end
+    n = DL._backfill({ { bookId = "606", title = "封面", chapters_total = 3,
+                         chapters_down = 3, title_suspect = true } }, nil)
+    check(n == 1, "嫌疑书名应触发回填自愈，实得 " .. n)
+    local healed
+    for _, c in ipairs(calls) do if c.f == "save" then healed = c end end
+    check(healed and healed.title == "真正的书名" and healed.author == "某作者",
+        "自愈必须写 shelf 书名与作者，实得 "
+        .. tostring(healed and (healed.title .. "/" .. tostring(healed.author))))
+
+    -- 2d) 合法同形书名（书名=章名，散文集《我为什么写作》，真机探针实证）：shelf
+    --     确认的书名回填必须带 title_ok 确认位——否则嫌疑标记每轮 browse 重算、
+    --     每次进「已下载」都白跑 shelf+catalog 两趟网络
+    package.loaded.download.save_manifest = function(id, title, chs2, author, title_ok)
+        calls[#calls + 1] = { f = "save", id = id, title = title, n = #chs2,
+            author = author, title_ok = title_ok }
+        return true
+    end
+    calls = {}
+    Api.has_login = function() return true end
+    Api.get_shelf = function()
+        return { books = { { bookId = "707", title = "我为什么写作",
+                             author = "乔治·奥威尔" } } }
+    end
+    n = DL._backfill({ { bookId = "707", title = "我为什么写作", chapters_total = 3,
+                         chapters_down = 3, title_suspect = true } }, nil)
+    check(n == 1, "同形嫌疑书仍应触发一次自愈（写确认位），实得 " .. n)
+    local healed2
+    for _, c in ipairs(calls) do if c.f == "save" then healed2 = c end end
+    check(healed2 and healed2.title_ok == true,
+        "自愈写入必须带 shelf 确认位 title_ok=true，实得 "
+        .. tostring(healed2 and tostring(healed2.title_ok)))
+    -- 确认位落盘后 list_books 不再报嫌疑（见 download_list_test 7e）→ 不再进回填名单
+    calls = {}
+    Api.get_shelf = function() error("已确认书名不该再触网回填") end
+    n = DL._backfill({ { bookId = "707", title = "我为什么写作", chapters_total = 3,
+                         chapters_down = 3, title_suspect = false } }, nil)
+    check(n == 0, "已确认的书不得再触发回填，实得 " .. n)
 
     -- 3) shelf 查不到的书 → 跳过（保留 id 显示，不写坏 manifest）
     calls = {}

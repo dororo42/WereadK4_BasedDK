@@ -403,9 +403,34 @@ local function status_screen(ft_main, ft_small)
     while wr.input_poll(-1, true) == nil do end
 end
 
--- 阅读主循环：全项目唯一的跨章决策点（reader 只报 action，不持有目录）。
--- 每次离开一章就 Progress.set 落盘 → Back/Home/断电都能续读；Progress 单一写者就在这里。
-local function read_book(book_id, force_sync, title_hint)
+-- 在线阅读的跨章决策点（离线口径的续读在 downloaded.browse）：reader 只报 action，
+-- 不持有目录。每次离开一章就 Progress.set 落盘 → Back/Home/断电都能续读。
+-- manifest 书名只认书级数据（manifest 原有书名 → shelf → bookId）：progress.title
+-- 是章节名，历史上经 title_hint 链路被写进 manifest，三本书的「已下载」因此显示成
+-- 章节名（真机实证：封面/序/书名页）——章节名绝不入 manifest.title。
+local function resolve_book_title(book_id, chapters)
+    -- 第 3 返回值 = 书名确认位：manifest 已被 shelf 确认（title_ok）或本就不撞目录、
+    -- 或 shelf 现场给出（服务器真值）→ true。与章名同形的合法书名靠它免背永久嫌疑。
+    local m = Download.load_manifest(book_id)
+    local t = m and tostring(m.title or "") or ""
+    if t ~= "" and t ~= tostring(book_id)
+        and (m.title_ok == true or not Download.title_in_catalog(t, chapters)) then
+        return t, m.author, true       -- 该分支两种通过方式都已确认
+    end
+    local shelf = Api.get_shelf()
+    if shelf and type(shelf.books) == "table" then
+        for _, s in ipairs(shelf.books) do
+            if tostring(s.bookId) == tostring(book_id) then
+                local st = tostring(s.title or "")
+                if st ~= "" and st ~= tostring(book_id) then return st, s.author, true end
+                break
+            end
+        end
+    end
+    return tostring(book_id), nil, false
+end
+
+local function read_book(book_id, force_sync)
     local chapters, cerr = Download.fetch_catalog(book_id)
     if not chapters or #chapters == 0 then
         show("目录加载失败: " .. tostring(cerr):sub(1, 40), true)
@@ -413,8 +438,8 @@ local function read_book(book_id, force_sync, title_hint)
     end
 
     local rec = Progress.get(book_id)
-    Download.save_manifest(book_id,
-        tostring(title_hint or (rec and rec.title) or book_id), chapters)
+    local book_title, book_author, title_ok = resolve_book_title(book_id, chapters)
+    Download.save_manifest(book_id, book_title, chapters, book_author, title_ok)
     Log.info(string.format("catalog %s: %d chapters", book_id, #chapters))
     local cur_idx = (rec and rec.chapter_idx) or chapters[1].chapterIdx
     if not Download.find_chapter(chapters, cur_idx) then
@@ -439,6 +464,11 @@ local function read_book(book_id, force_sync, title_hint)
         -- 时长 tick（isword 活动量口径）：翻页渲染后由 reader 排水调用，
         -- 每片 ≤30s（服务端对大 rt 静默丢弃），失败即弃——在线口径，无积压。
         local function on_tick(page, total_pages, seconds)
+            -- 缓存命中的会话没有 psvts（懒抽设计），tick 只在 ≥30s 真实停留时触发、
+            -- 必是真上报——补一次（tried 单次语义，不给翻页路径反复加网络）
+            if not sess.psvts then
+                Download.ensure_session_psvts(book_id, sess)
+            end
             local res, rerr = Report.send({
                 book_id = book_id, chapters = chapters, chapter_idx = cur_idx,
                 page = page, total_pages = total_pages,
@@ -460,6 +490,11 @@ local function read_book(book_id, force_sync, title_hint)
         Progress.set(book_id, cur_idx, ret.page, ch.title, ret.total_pages)
         -- 离章：位置随余量时长分片连发（≤30s×4，无定时器）。失败不打扰阅读——
         -- 本地进度已落盘，位置下次离开该章还会再报；在线口径时长即弃。
+        -- 离章：有余量时长才补抽 psvts（0 秒离章无上报内容，不为此加一次 GET）——
+        -- 整场缓存阅读的时长也要能落（真机 NO-PSVTS 实证）
+        if (ret.reading_seconds or 0) > 0 and not sess.psvts then
+            Download.ensure_session_psvts(book_id, sess)
+        end
         local sent, serr = Report.send_reading({
             book_id = book_id, chapters = chapters, chapter_idx = cur_idx,
             page = ret.page, total_pages = ret.total_pages,
@@ -573,7 +608,7 @@ local function sync_last_book()
     local last = Progress.get_last()
     if last then
         assert(wr.fb_open(), "fb_open failed")
-        read_book(last, true, (Progress.get(last) or {}).title)
+        read_book(last, true)
     else
         show("暂无阅读记录，无从同步")
     end
@@ -795,14 +830,14 @@ if not SMOKE then
                 local book_id = Shelf.run()
                 if book_id then
                     assert(wr.fb_open(), "fb_open failed")
-                    read_book(book_id, nil, (Progress.get(book_id) or {}).title)
+                    read_book(book_id, nil)
                 end
                 draw()
             elseif items[sel] == "继续阅读" then
                 local last = Progress.get_last()
                 if last then
                     assert(wr.fb_open(), "fb_open failed")
-                    read_book(last, nil, (Progress.get(last) or {}).title)
+                    read_book(last, nil)
                 else
                     show("暂无阅读记录")
                 end

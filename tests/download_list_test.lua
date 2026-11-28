@@ -118,6 +118,78 @@ check(Download.delete_book("../..") == false, "路径穿越 id 必须拒绝")
 check(Download.delete_book("CB_2H6Btest"), "CB_ 型真书应可删除（旧纯数字守卫会堵死删除入口）")
 check(io.open(DIR .. "/CB_2H6Btest/manifest.json") == nil, "删除后 CB_ 书目录应消失")
 
+-- 7c) 书名/章节名分界：progress.title 存的是章节名，历史上被当书名写进 manifest，
+--     三本书的「已下载」因此显示成章节名（真机实证：封面/序/书名页）。
+--     钉住：title_in_catalog 判定 + list_books 给嫌疑书打标（回填用它自愈）
+--     + author 随 manifest 落盘（epub dc:creator 数据源）。
+check(Download.title_in_catalog("第一章", CHS) == true, "章节名应判定为在目录内")
+check(Download.title_in_catalog("测试书甲", CHS) == false, "书名不应判成章节名")
+check(Download.title_in_catalog("", CHS) == false, "空串不算章节名")
+check(Download.title_in_catalog("第一章", nil) == false, "无目录不算章节名")
+Download.save_manifest("40404", "第一章", CHS, "某作者")    -- 污染形态：title=章节名
+Download.save_manifest("40405", "正常的书名", CHS, "某作者")
+books = Download.list_books()
+local b404, b405
+for _, b in ipairs(books) do
+    if b.bookId == "40404" then b404 = b end
+    if b.bookId == "40405" then b405 = b end
+end
+check(b404 ~= nil and b404.title_suspect == true,
+    "title=章节名的 manifest 必须标为嫌疑（回填自愈的触发依据）")
+check(b405 ~= nil and not b405.title_suspect, "正常书名不得标嫌疑")
+local m405 = Download.load_manifest("40405")
+check(m405.author == "某作者", "author 应随 manifest 落盘，实得 " .. tostring(m405.author))
+
+-- 7d) 上报侧懒抽 psvts：缓存命中的会话没有 psvts（ensure_chapter 缓存路径零网络），
+--     rt 上报没它就是匿名写（真机 11-23/11-24 实证整场 NO-PSVTS、时长页不涨）。
+--     钉住 ensure_session_psvts：成功填三元组、失败不伪造、tried 单次不重试。
+do
+    local fetch_calls = 0
+    local orig_fetch = Download.fetch_psvts
+    Download.fetch_psvts = function(_id)
+        fetch_calls = fetch_calls + 1
+        return "psvts-x", 200, { pclts = "pc-x", token = "tk-x" }
+    end
+    local sess = Download.new_session()
+    check(sess.psvts == nil and sess.tried == false,
+        "新会话应无 psvts（缓存零网络是设计）")
+    local p1 = Download.ensure_session_psvts("99999", sess)
+    check(p1 == "psvts-x" and sess.psvts == "psvts-x", "懒抽应把 psvts 填进会话")
+    check(sess.pclts == "pc-x" and sess.token == "tk-x",
+        "pclts/token 应随同一次请求留存")
+    Download.ensure_session_psvts("99999", sess)
+    check(fetch_calls == 1, "tried 单次语义：同会话第二次不再发请求，实得 " .. fetch_calls)
+    local sess2 = Download.new_session()
+    Download.fetch_psvts = function(_id)
+        fetch_calls = fetch_calls + 1
+        return nil, "reader page failed"
+    end
+    local p2 = Download.ensure_session_psvts("99999", sess2)
+    check(p2 == nil and sess2.psvts == nil, "抽取失败不得伪造 psvts")
+    local p3 = Download.ensure_session_psvts("99999", sess2)
+    check(p3 == nil and fetch_calls == 2, "失败后不重试（单次语义），实得 " .. fetch_calls)
+    Download.fetch_psvts = orig_fetch
+end
+
+-- 7e) title_ok 确认位：shelf 确认过的合法同形书名（书名=章名，如散文集《我为什么
+--     写作》，真机探针实证 healed 后仍 suspect=true）不再背嫌疑；未确认的同形
+--     照旧打标；旧 manifest 无此字段语义不变。
+Download.save_manifest("50505", "第一章", CHS, "同形作者", true)   -- 同形 + shelf 已确认
+Download.save_manifest("50506", "第一章", CHS, "同形作者")         -- 同形未确认
+books = Download.list_books()
+local b505, b506
+for _, b in ipairs(books) do
+    if b.bookId == "50505" then b505 = b end
+    if b.bookId == "50506" then b506 = b end
+end
+check(b505 ~= nil and not b505.title_suspect,
+    "shelf 确认（title_ok）的同形书名不得标嫌疑")
+check(b506 ~= nil and b506.title_suspect == true,
+    "未确认的同形书名照旧标嫌疑（自愈触发依据仍在）")
+check(Download.load_manifest("50505").title_ok == true, "title_ok 应随 manifest 落盘")
+check(Download.load_manifest("40405").title_ok == nil,
+    "不带确认位不得伪造字段（旧 manifest 语义不变）")
+
 -- 8) tar 解析：512B POSIX ustar 合成字节（name/size 八进制/512 对齐）
 local function tar_member(name, data)
     local f = { name, string.rep("\0", 100 - #name),

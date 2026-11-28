@@ -1,12 +1,14 @@
 -- progress.lua — 阅读进度存储（断点续读）。
 --
--- 单一写者：只有 menu.read_book 在翻页/换章/退出时调 set()。落盘
--- /mnt/us/weread/data/progress.json，写路径统一走 Json.write_atomic
+-- 写入者：menu.read_book（在线阅读）与 downloaded.browse（离线阅读）——单进程顺序
+-- 写，无并发。落盘 /mnt/us/weread/data/progress.json，写路径统一走 Json.write_atomic
 -- （tmp + rename，掉电/kill 打断不会留下半截文件）。
 -- 结构: { last_book_id = "<id>",
 --         books = { ["<id>"] = { chapter_idx=, page=, total_pages=, title=, updated= } } }
 -- total_pages 是算本地百分比的分母：没有它，本地进度与云端进度根本没法比大小
 -- （页码本身跨书跨字号无量纲），同步判异就只能降级成"比章序"。
+-- title 是章节名（续读展示用）：它绝不能被当成书名写进 manifest——历史上那条链路
+-- 把三本书的「已下载」书名污染成了章节名（真机实证：封面/序/书名页）。
 -- book_id 一律 tostring 后作键：JSON 对象的键天然是字符串，避免 1234 与 "1234" 两份记录。
 
 local Json = require("json")

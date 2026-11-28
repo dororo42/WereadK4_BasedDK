@@ -30,8 +30,8 @@ run_case() {
   fi
   timeout 120 lua5.1 tests/menu_ui_test.lua > "$LOG" 2>&1
   local res first
-  res=$(grep -c "^FAIL menu_ui" "$LOG")
-  first=$(grep "^FAIL menu_ui\|RUN-FAIL\|error" "$LOG" | head -1 | cut -c1-110)
+  res=$(grep -ac "^FAIL menu_ui" "$LOG")
+  first=$(grep -a "^FAIL menu_ui\|RUN-FAIL\|error" "$LOG" | head -1 | cut -c1-110)
   if [ "${res:-0}" -gt 0 ]; then
     echo "$name: KILLED ($res fails) :: $first" >> "$MUT"
   else
@@ -41,7 +41,10 @@ run_case() {
 }
 
 run_case M1_reject_bad_font 'if not ft then' 'if false and not ft then'
-run_case M2_no_immediate_swap 'ft_main = Fonts.load(30)' 'ft_main = ft_main or Fonts.load(30)'
+# M2（更新到现行代码）：设置切字体的「菜单自身立即换面」——不重开句柄=预览死键
+run_case M2_no_immediate_swap \
+  $'wr.font_close(ft_main)\n              ft_main = Fonts.load(24)' \
+  $'wr.font_close(ft_main)\n              ft_main = ft_main'
 run_case M3_sync_gate_ignored 'if not force and Config.load().progress_sync == false then' 'if false then'
 run_case M4_percent_denominator 'Report.position_of(chapters, rec.chapter_idx, rec.page, rec.total_pages)' 'Report.position_of(chapters, rec.chapter_idx, rec.page, rec.page)'
 run_case M5_jump_even_if_local 'if side ~= "remote" then' 'if false then'
@@ -54,5 +57,28 @@ run_case M11_failure_prints_zeros 'if not dl then' 'if false then'
 # M12/M13 专测严格桩：改名/改错字段名在真机是崩溃或死键，静默 nil 的 mock 会漏
 run_case M12_renamed_sync_field 'Sync.remote(book_id)' 'Sync.pull(book_id)'
 run_case M13_renamed_report_field 'Report.position_of(chapters' 'Report.position2(chapters'
+# M14/M15 专测书名根因（本轮）：回归 progress 章节名污染 / 绕过嫌疑判定
+run_case M14_regress_progress_title \
+  'local book_title, book_author, title_ok = resolve_book_title(book_id, chapters)' \
+  'local book_title, book_author, title_ok = (rec and rec.title) or book_id, nil, nil'
+run_case M15_no_suspect_guard \
+  'and (m.title_ok == true or not Download.title_in_catalog(t, chapters)) then' \
+  'and true then'
+# M16/M17 专测 rt 懒抽 psvts（真机 NO-PSVTS 修复）：tick / 离章两条上报路径
+run_case M16_tick_lazy_psvts_gone \
+  '            if not sess.psvts then
+                Download.ensure_session_psvts(book_id, sess)
+            end' \
+  '            if false then end'
+run_case M17_exit_lazy_psvts_gone \
+  'if (ret.reading_seconds or 0) > 0 and not sess.psvts then' \
+  'if false then'
+# M18/M19 专测 title_ok 确认位（同形书名免永久嫌疑）：resolve 忽视确认位 / 确认位断传
+run_case M18_resolve_ignores_ok_flag \
+  'and (m.title_ok == true or not Download.title_in_catalog(t, chapters)) then' \
+  'and not Download.title_in_catalog(t, chapters) then'
+run_case M19_ok_flag_dropped_at_save \
+  'Download.save_manifest(book_id, book_title, chapters, book_author, title_ok)' \
+  'Download.save_manifest(book_id, book_title, chapters, book_author)'
 
 cmp -s /tmp/menu.orig src/lua/menu.lua && echo "RESTORE-OK  tree identical to backup" >> "$MUT" || echo "RESTORE-MISMATCH" >> "$MUT"

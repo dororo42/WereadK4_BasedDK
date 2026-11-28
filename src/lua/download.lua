@@ -284,7 +284,7 @@ local function manifest_path(book_id)
     return Download.SPOOL .. "/" .. path_safe(book_id) .. "/manifest.json"
 end
 
-function Download.save_manifest(book_id, title, chapters)
+function Download.save_manifest(book_id, title, chapters, author, title_ok)
     local dir = Download.SPOOL .. "/" .. path_safe(book_id)
     os.execute("mkdir -p '" .. dir .. "'")
     local list = {}
@@ -294,10 +294,28 @@ function Download.save_manifest(book_id, title, chapters)
             title = ch.title, wordCount = ch.wordCount,
         }
     end
-    return Json.write_atomic(manifest_path(book_id), {
+    local out = {
         bookId = tostring(book_id), title = tostring(title or ""),
+        author = tostring(author or ""),
         last_download = os.time(), chapters = list,
-    })
+    }
+    -- 书名已被服务器（shelf）确认或本就不撞目录的确认标记：与章名同形的合法书名
+    -- （散文集《我为什么写作》书名=章名，真机探针实证）不得永久背嫌疑——否则
+    -- 每次进「已下载」都会白跑 shelf+catalog 两趟网络。旧 manifest 无此字段 = 未确认。
+    if title_ok == true then out.title_ok = true end
+    return Json.write_atomic(manifest_path(book_id), out)
+end
+
+-- 章名/书名分界判定（纯函数）：progress.title 存的是章节名，历史上被当书名写进
+-- manifest，三本书的「已下载」因此显示成章节名（真机实证：封面/序/书名页）。
+-- manifest 写入前的资格检查与 list_books 的嫌疑打标都用它，防再犯+自愈同用一把尺。
+function Download.title_in_catalog(title, chapters)
+    local t = tostring(title or "")
+    if t == "" then return false end
+    for _, ch in ipairs(chapters or {}) do
+        if tostring(ch.title or "") == t then return true end
+    end
+    return false
 end
 
 function Download.load_manifest(book_id)
@@ -345,6 +363,10 @@ function Download.list_books()
                 out[#out + 1] = {
                     bookId = id,
                     title = (m and m.title or "") ~= "" and m.title or id,
+                    -- 书名与某章同名 = 疑似被章节名污染（回填自愈的触发依据）；
+                    -- 已被 shelf 确认的合法同形书名（title_ok）不再背嫌疑
+                    title_suspect = (m and m.title_ok ~= true
+                        and Download.title_in_catalog(m.title, m.chapters)) or false,
                     chapters_total = m and m.chapters and #m.chapters or 0,
                     chapters_down = chapters_down,
                     bytes = bytes,
@@ -773,6 +795,15 @@ local function session_psvts(book_id, sess)
         sess.token = state and state.token
     end
     return sess.psvts, sess.perr
+end
+
+-- 上报侧懒抽入口：缓存命中的阅读会话没有 psvts（ensure_chapter 缓存路径零网络），
+-- 而 rt 上报没有它就是匿名写（report.lua 的 NO-PSVTS）——真机 11-23/11-24 实证
+-- 纯缓存阅读整场 rt 被拒发、App 时长页不涨。复用 session_psvts 的 tried 单次
+-- 语义：失败不重试，一次 GET 封顶会话的补抽网络成本。
+function Download.ensure_session_psvts(book_id, sess)
+    sess = sess or Download.new_session()
+    return session_psvts(book_id, sess)
 end
 
 -- 取某章纯文本：命中 spool 直接读盘，否则下载并落盘后回读。
