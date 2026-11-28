@@ -1,5 +1,33 @@
 # LOG — 动作日志（ub-mode）
 
+### 页脚全书页码（当前/总页从章口径升级为书口径）+ 图片修复真机闭环
+
+用户复验反馈：页脚显示的是章节页数，要全书口径。实现（提交 6b54182 之后的下一批）：
+
+**口径设计**（[src/lua/download.lua](../src/lua/download.lua)）：全书分页 = 已读章**真实
+页数**（离章时 `record_chapter_pages` 落 `books/<id>/pages.json`，带字体配置签名——换
+字号/行距/边距后旧页数清零重来，宁缺勿错）+ 未读章 **wordCount 估算**（比例用缓存里
+真实分页自校准，同书同字体下最准；冷缓存常量 wpp=350 兜底；wordCount=0 的图片书占位
+章估 1 页，宁少勿虚）。`book_page_pos` 返回 {before, total}，在线 read_book 与离线
+downloaded.browse 双路接线传给 Reader.open opts；reader 页脚画
+`before+page / total`（未传回退章内口径）。估算值随阅读推进逐步被真值替换——总页数
+开头是估值，读过的章越多越准。
+
+**测试**（26 套全绿）：download_list_test §10（真值+校准估算/冷缓存兜底/cfg 签名清零）；
+menu_ui_test download 桩补 book_page_pos/record_chapter_pages + reader 桩捕获 opts（在线
+case5 与离线 case16 双断言）；reader_layout §8 扩书口径两态（101/900 与回退 1/5）。
+变异 43 例全杀（dl 21：X18 校准关/X19 before 丢/X20 记录坏值/X21 离线断传；
+menu 22：M23 在线断传）。开发中三处小错即测即修（record 缺 mkdir/期望值 101 笔误/
+云端跳章后 cur_idx=12 的断言口径）。
+
+**图片修复真机闭环**（前一批）：img-coverage-probe.lua 对《三十岁以后的写作课》ch1 实测
+`BEFORE-EXISTS false → AFTER-EXISTS true`——标记名文件已按远端通道补齐，打开即有图。
+
+**退出报错取证待复现**：v4 消掉了「stop 挂满 app 运行时长」（wrapper 0.01s 实测），但
+用户仍见报错。19:29 退出的 framework 日志已被 messages 轮转清掉，主嫌疑=启动后 1s 内
+SIGSTOP 冻结 cvm 正好冻在 KUAL 自身退出生命周期半路（解冻时抛异常）。已在设备上布
+取证观察哨（/var/tmp/msg-snap.txt 每 8s 快照），待用户复现一次退出后拉现场。
+
 ### 用户复验四问题（页码右下 / 新书无图 / 书目单本删除 / 灰字改黑）
 
 **1. 页码更靠右下**（[src/lua/reader.lua](../src/lua/reader.lua)）：页脚从「标题+页码」居中

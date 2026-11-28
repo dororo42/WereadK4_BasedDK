@@ -228,6 +228,32 @@ do
     os.execute("rm -rf '" .. wdir .. "'")
 end
 
+-- 10) 全书页码：每章页数缓存（cfg 签名不符清零）+ book_page_pos（真值+自校准估算）
+do
+    local CHS10 = { { chapterIdx = 1, wordCount = 350 },
+        { chapterIdx = 2, wordCount = 700 }, { chapterIdx = 3, wordCount = 0 } }
+    Download.record_chapter_pages("70707", 2, 9)
+    local pos = Download.book_page_pos("70707", CHS10, 2)
+    -- ch2 真值 9 页 & wc=700 → 校准 wpp=700/9≈77.8；ch1 est=floor(350/77.8+0.5)=5；ch3 wc=0→1
+    check(pos.before == 5 and pos.total == 15,
+        "全书位置应=真值+校准估算（before=5 total=15），实得 "
+        .. tostring(pos.before) .. "/" .. tostring(pos.total))
+    -- 冷缓存（未记录过的书）→ 默认每页字数兜底
+    local pos2 = Download.book_page_pos("80808", {
+        { chapterIdx = 1, wordCount = 3500 }, { chapterIdx = 2, wordCount = 3500 },
+    }, 1)
+    check(pos2.before == 0 and pos2.total == 20,
+        "冷缓存按默认 wpp=350 估算（total=20），实得 "
+        .. tostring(pos2.before) .. "/" .. tostring(pos2.total))
+    -- cfg 签名不符（换字号/行距/边距）→ 旧页数清零，不参与计算
+    local f = io.open(Download.SPOOL .. "/70707/pages.json", "w")
+    f:write('{"cfg":"BOGUS","pages":{"2":99}}')
+    f:close()
+    local pos3 = Download.book_page_pos("70707", CHS10, 2)
+    check(pos3.total ~= 15 and pos3.total > 0,
+        "cfg 签名不符时旧缓存不得参与（全估算），实得 " .. tostring(pos3.total))
+end
+
 -- 8) tar 解析：512B POSIX ustar 合成字节（name/size 八进制/512 对齐）
 local function tar_member(name, data)
     local f = { name, string.rep("\0", 100 - #name),

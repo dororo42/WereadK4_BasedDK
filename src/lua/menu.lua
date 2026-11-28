@@ -481,13 +481,17 @@ local function read_book(book_id, force_sync)
                 Log.info("rt tick dropped " .. tostring(seconds) .. "s: " .. tostring(rerr))
             end
         end
+        -- 全书页码口径：已读章真实页数 + 未读章 wordCount 估算（book_page_pos），
+        -- 离章时本章真实页数落 pages.json，估算随阅读逐步被真值替换
+        local book_pos = Download.book_page_pos(book_id, chapters, cur_idx)
         local ret = Reader.open(body, ch.title, page, Download.asset_dir(book_id, ch.chapterUid),
-            { on_tick = on_tick })
+            { on_tick = on_tick, book_before = book_pos.before, book_total = book_pos.total })
         if not ret then
             show("阅读器打开失败", true)
             return
         end
         Progress.set(book_id, cur_idx, ret.page, ch.title, ret.total_pages)
+        Download.record_chapter_pages(book_id, cur_idx, ret.total_pages)
         -- 离章：位置随余量时长分片连发（≤30s×4，无定时器）。失败不打扰阅读——
         -- 本地进度已落盘，位置下次离开该章还会再报；在线口径时长即弃。
         -- 离章：有余量时长才补抽 psvts（0 秒离章无上报内容，不为此加一次 GET）——

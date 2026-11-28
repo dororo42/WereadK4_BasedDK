@@ -301,10 +301,18 @@ function Reader.open(chapter_text, chapter_title, start_page, assets_dir, opts)
             end
             y = y + lh
         end
-        -- 页脚：标题居左、页码居右更靠下（用户要求页码更靠右下），16px 点阵定宽
-        -- （不占 freetype 槽位、不随正文字号）。标题按字节宽裁剪（点阵 8px/字节，
+        -- 页脚：标题居左、页码居右更靠下，16px 点阵定宽（不占 freetype 槽位）。
+        -- 页码口径 = 全书（调用方传 book_before/book_total：已读章真实页数+未读章
+        -- wordCount 估算）；未传时回退章内口径。标题按字节宽裁剪（点阵 8px/字节，
         -- 汉字 3 字节 → 保守多裁）防止压到右侧页码。
-        local pg_text = string.format("%d/%d", page, total_pages)
+        local book_before = math.max(0, math.floor(tonumber(opts.book_before) or 0))
+        local book_total = math.max(0, math.floor(tonumber(opts.book_total) or 0))
+        local pg_text
+        if book_total > 0 then
+            pg_text = string.format("%d/%d", book_before + page, book_total)
+        else
+            pg_text = string.format("%d/%d", page, total_pages)
+        end
         local title_text = tostring(chapter_title or "")
         local max_title_bytes = math.floor((W - 32) / 8) - #pg_text - 3
         if #title_text > max_title_bytes then

@@ -191,16 +191,18 @@ wr.image_decode = nil
 wr.image_scale = nil
 wr.fb_image = nil
 
--- 8) 页脚几何：标题居左、页码居右更靠下、黑字（用户要求页码更靠右下+灰字改黑）
+-- 8) 页脚几何：标题居左、页码居右更靠下、黑字（用户要求页码更靠右下+灰字改黑）；
+--    页码口径 = 全书（opts.book_before/book_total），未传回退章内口径
 texts = {}
 keys = { "Back" }
-Reader.open(TEXT, "标题", 1)
+Reader.open(TEXT, "标题", 1, nil, { book_before = 100, book_total = 900 })
 local pg_txt, ttl_txt
 for _, t in ipairs(texts) do
     if t.s:match("^%d+/%d+$") then pg_txt = t end
     if t.s == "标题" then ttl_txt = t end
 end
-check(pg_txt ~= nil, "页脚必须绘制页码 p/t 文本")
+check(pg_txt ~= nil and pg_txt.s == "101/900",
+    "书口径页码应为 before+page/total（101/900），实得 " .. tostring(pg_txt and pg_txt.s))
 check(pg_txt and pg_txt.x == 600 - 16 - #pg_txt.s * 8,
     "页码必须右对齐（右缘距边 16px），实得 x=" .. tostring(pg_txt and pg_txt.x))
 check(pg_txt and pg_txt.y == 800 - 44 + 20,
@@ -210,6 +212,16 @@ check(ttl_txt ~= nil and ttl_txt.x == 16 and ttl_txt.y == pg_txt.y,
     "标题必须与页码同行且居左 x=16，实得 "
     .. tostring(ttl_txt and (ttl_txt.x .. "/" .. ttl_txt.y)))
 check(ttl_txt and ttl_txt.c == 0xFF, "页脚标题必须黑字，实得 " .. tostring(ttl_txt and ttl_txt.c))
+-- 回退口径：未传书级参数 → 章内页码（TEXT 按标准档 5 页）
+texts = {}
+keys = { "Back" }
+Reader.open(TEXT, "标题", 1)
+local pg_fb
+for _, t in ipairs(texts) do
+    if t.s:match("^%d+/%d+$") then pg_fb = t end
+end
+check(pg_fb ~= nil and pg_fb.s == "1/5",
+    "未传书级参数时必须回退章内页码（1/5），实得 " .. tostring(pg_fb and pg_fb.s))
 
 Config.PATH = path_saved
 os.remove(TMP)

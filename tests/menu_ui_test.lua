@@ -33,6 +33,7 @@ local dl_result                   -- 下一批 Download.book 的返回值覆盖 
 local reader_ret                  -- 下一次 Reader.open 的返回值覆盖
 local reader_ret_seq              -- Reader.open 依序取用的返回队列（跨章连击用）
 local reader_on_tick              -- reader.open 第 5 参捕获的 on_tick 闭包（rt tick 用例直调）
+local reader_opts                 -- reader.open 第 5 参整表（全书页码用例断言）
 local dl_sess                     -- 注入 Download.new_session 的返回值（psvts=nil=纯缓存会话）
 local ensure_psvts_ret            -- ensure_session_psvts 桩的补抽结果（nil=抽不到）
 local sync_remote_ret, sync_remote_err
@@ -276,6 +277,14 @@ stub("download", {
         for i, c in ipairs(chs) do if c.chapterIdx == idx then return i end end
     end,
     ensure_chapter = function() return "正文正文正文" end,
+    book_page_pos = function(_b, _chs, idx)
+        calls[#calls + 1] = { f = "book_page_pos", idx = idx }
+        return { before = 40, total = 300 }
+    end,
+    record_chapter_pages = function(_b, idx, n)
+        calls[#calls + 1] = { f = "record_pages", idx = idx, n = n }
+        return true
+    end,
     new_session = function()
         -- dl_sess 可注入「纯缓存会话」形态（psvts=nil）；默认维持有 psvts 的旧形态
         if dl_sess then return dl_sess end
@@ -362,6 +371,7 @@ stub("reader", {
     open = function(_body, title, start, _dir, opts)
         calls[#calls + 1] = { f = "reader_open", start = start, title = title }
         reader_on_tick = opts and opts.on_tick or nil
+        reader_opts = opts
         local r
         if reader_ret_seq then
             r = table.remove(reader_ret_seq, 1)   -- 队列耗尽 → nil → 默认 exit
@@ -406,7 +416,7 @@ local function reset_state()
     sync_side, sync_why = "local", "same"
     reader_ret, dl_result = nil, nil
     reader_ret_seq = nil
-    reader_on_tick, dl_sess = nil, nil
+    reader_on_tick, dl_sess, reader_opts = nil, nil, nil
     ensure_psvts_ret = "ps2"
     poll0_key = nil
     auth_status_ret = "已登录"
@@ -529,6 +539,15 @@ check(all_text():find("已同步到云端位置", 1, true) ~= nil,
 local ps = call_of("progress_set")
 check(ps and ps.total == 9, "本地进度必须带上 total_pages（下次判异的分母），实得 "
     .. tostring(ps and ps.total))
+-- 全书页码口径：打开时把书级 before/total 传给 reader，离章把本章真实页数落盘
+check(reader_opts and reader_opts.book_before == 40 and reader_opts.book_total == 300,
+    "reader 必须收到全书页码口径（before/total），实得 "
+    .. tostring(reader_opts and (tostring(reader_opts.book_before) .. "/"
+        .. tostring(reader_opts.book_total))))
+local rp = call_of("record_pages")
+check(rp and rp.idx == 12 and rp.n == 9,
+    "离章必须记录本章真实页数（pages.json 缓存；云端跳章后 cur=12），实得 "
+    .. tostring(rp and (tostring(rp.idx) .. "/" .. tostring(rp.n))))
 
 -- 6) 云端落后本地：留在本地页码，不许谎称已同步
 Config.set("progress_sync", true)
@@ -793,6 +812,9 @@ check(opens[1] and opens[1].title == "第10章" and opens[1].start == 3,
 check(opens[2] and opens[2].title == "第12章" and opens[2].start == 1,
     "续章必须从第 1 页起，实得 " .. tostring(opens[2] and opens[2].start)
     .. "/" .. tostring(opens[2] and opens[2].title))
+check(reader_opts and reader_opts.book_total == 300,
+    "离线续读也必须传全书页码口径给 reader，实得 "
+    .. tostring(reader_opts and reader_opts.book_total))
 local psets = {}
 for _, c in ipairs(calls) do if c.f == "progress_set" then psets[#psets + 1] = c end end
 check(#psets >= 2, "每次离章都要落盘进度，实得 " .. #psets .. " 次")

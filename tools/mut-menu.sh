@@ -87,5 +87,8 @@ run_case M20_label_ignores_expired \
 run_case M22_action_ignores_expired \
   'if Api.has_login() and Auth.status() ~= "离线·登录失效" then' \
   'if Api.has_login() then'
+run_case M23_book_opts_dropped \
+  '{ on_tick = on_tick, book_before = book_pos.before, book_total = book_pos.total })' \
+  '{ on_tick = on_tick })'
 
 cmp -s /tmp/menu.orig src/lua/menu.lua && echo "RESTORE-OK  tree identical to backup" >> "$MUT" || echo "RESTORE-MISMATCH" >> "$MUT"

@@ -116,6 +116,19 @@ end' \
   run_case X17_del_one_wrong_target lib/downloaded.lua ui \
     'Download.delete_book(target.bookId)' \
     'Download.delete_book(all[1].bookId)'
+  # ---- 全书页码（真值缓存 + 自校准估算 + 两路接线）----
+  run_case X18_calibration_off download.lua dl \
+    'wpp = math.max(50, wc / p)' \
+    'wpp = BOOK_WPP_DEFAULT'
+  run_case X19_before_lost download.lua dl \
+    'then before = total end' \
+    'then before = 0 end'
+  run_case X20_record_corrupts download.lua dl \
+    'cache.pages[tostring(chapter_idx)] = n' \
+    'cache.pages[tostring(chapter_idx)] = n + 1'
+  run_case X21_offline_opts_dropped lib/downloaded.lua ui \
+    '{ book_before = book_pos.before, book_total = book_pos.total })' \
+    ' })'
 
   # ---- lib/downloaded.lua：自愈触发 + 自愈内容 + 跨章续读 ----
   run_case X4_suspect_not_healed lib/downloaded.lua dn \

@@ -351,11 +351,19 @@ function DL.browse()
                             local c = chs[pos]
                             Log.info(string.format("offline open: %s ch%d",
                                 book.bookId, c.chapterIdx))
+                            -- 全书页码口径：wordCount 取自 manifest（list_downloaded_chapters
+                            -- 不带），离线/在线同一套 book_page_pos 计算
+                            local mf = Download.load_manifest(book.bookId)
+                            local book_pos = Download.book_page_pos(book.bookId,
+                                mf and mf.chapters or nil, c.chapterIdx)
                             local ret = Reader.open(c.text, c.title, page,
                                 c.chapterUid and Download.asset_dir(book.bookId, c.chapterUid)
-                                    or nil)
+                                    or nil,
+                                { book_before = book_pos.before, book_total = book_pos.total })
                             if not ret then break end
                             Progress.set(book.bookId, c.chapterIdx, ret.page, c.title,
+                                ret.total_pages)
+                            Download.record_chapter_pages(book.bookId, c.chapterIdx,
                                 ret.total_pages)
                             if ret.action == "next_chapter" then
                                 if pos >= #chs then

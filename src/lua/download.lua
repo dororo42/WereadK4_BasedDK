@@ -904,4 +904,78 @@ function Download.book(book_id, max_chapters, start_pos, on_progress)
     return chapters, nil, stats
 end
 
+------------------------------------------------------------------ 全书页码（页脚「当前/总页」的书本口径）
+
+-- 每章真实页数缓存（books/<id>/pages.json）：reader 分页是随字体设置变的，
+-- 缓存带配置签名（字号/行距/边距）——换设置后旧页数口径失效，清零重来
+-- （宁缺勿错：错的总页数比没有更误导）。未读章按目录 wordCount 估算，
+-- 估算比例用缓存里的真实分页自校准（同书同字体下最准）。
+local function pages_cache_path(book_id)
+    return Download.SPOOL .. "/" .. path_safe(book_id) .. "/pages.json"
+end
+
+local function font_cfg_sig()
+    local ok, Config = pcall(require, "config")
+    if not ok or not Config then return "?" end
+    local c = Config.load() or {}
+    return string.format("%s/%s/%s", tostring(c.font_size), tostring(c.line_factor),
+        tostring(c.margin_x))
+end
+
+local function known_pages(book_id)
+    local f = io.open(pages_cache_path(book_id), "r")
+    if not f then return {} end
+    local text = f:read("*a")
+    f:close()
+    local cache = Json.decode(text or "")
+    if type(cache) ~= "table" or type(cache.pages) ~= "table" then return {} end
+    if cache.cfg ~= font_cfg_sig() then return {} end
+    return cache.pages
+end
+
+-- 离章时调用：某章真实总页数落盘（幂等覆盖）。
+function Download.record_chapter_pages(book_id, chapter_idx, total_pages)
+    os.execute("mkdir -p '" .. Download.SPOOL .. "/" .. path_safe(book_id) .. "'")
+    local n = math.max(1, math.floor(tonumber(total_pages) or 1))
+    local f = io.open(pages_cache_path(book_id), "r")
+    local cache = f and Json.decode(f:read("*a") or "") or nil
+    if f then f:close() end
+    if type(cache) ~= "table" or cache.cfg ~= font_cfg_sig() then
+        cache = { cfg = font_cfg_sig(), pages = {} }
+    end
+    cache.pages = cache.pages or {}
+    cache.pages[tostring(chapter_idx)] = n
+    return Json.write_atomic(pages_cache_path(book_id), cache)
+end
+
+-- 每页字数：缓存里有真实分页就用它自校准；冷缓存用常量兜底（26pt/标准行距
+-- 真机口径）。wordCount=0 的占位章（图片书目录）估 1 页——宁少勿虚。
+local BOOK_WPP_DEFAULT = 350
+
+-- 全书位置：before = 当前章之前的累计页数，total = 全书总页数。
+-- 已读章用真实页数，未读章 = wordCount 比例估算。
+function Download.book_page_pos(book_id, chapters, chapter_idx)
+    local known = known_pages(book_id)
+    local wpp = BOOK_WPP_DEFAULT
+    for _, ch in ipairs(chapters or {}) do
+        local p = known[tostring(ch.chapterIdx)]
+        local wc = math.max(0, math.floor(tonumber(ch.wordCount) or 0))
+        if p and wc > 0 then
+            wpp = math.max(50, wc / p)
+            break
+        end
+    end
+    local before, total = 0, 0
+    for _, ch in ipairs(chapters or {}) do
+        local n = known[tostring(ch.chapterIdx)]
+        if not n then
+            local wc = math.max(0, math.floor(tonumber(ch.wordCount) or 0))
+            n = (wc <= 0) and 1 or math.max(1, math.floor(wc / wpp + 0.5))
+        end
+        if tonumber(ch.chapterIdx) == tonumber(chapter_idx) then before = total end
+        total = total + n
+    end
+    return { before = before, total = total }
+end
+
 return Download
