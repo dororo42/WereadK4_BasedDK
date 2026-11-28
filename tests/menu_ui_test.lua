@@ -26,6 +26,7 @@ end
 local queue = {}                  -- 阻塞按键脚本（队列空 → "Back"，循环必然收敛）
 local poll0_key, poll0_used       -- input_poll(0) 专用通道：非阻塞轮询
 local frames, cur_frame
+local fb_draws = {}               -- fb_text/ft 坐标流水（左下角加载提示用例断言）
 local clock_ms = 5000
 local calls = {}                  -- 各桩被怎么调的流水账
 local font_fail = {}              -- path → true 表示 freetype 打不开
@@ -67,8 +68,14 @@ wr = strict({
     fb_w = function() return 600 end,
     fb_h = function() return 800 end,
     fb_fill = function() end,
-    fb_text = function(_x, _y, s) cur_frame[#cur_frame + 1] = tostring(s) end,
-    fb_text_ft = function(_ft, _x, _y, s) cur_frame[#cur_frame + 1] = tostring(s) end,
+    fb_text = function(x, y, s)
+        cur_frame[#cur_frame + 1] = tostring(s)
+        fb_draws[#fb_draws + 1] = { x = x, y = y, s = tostring(s) }
+    end,
+    fb_text_ft = function(_ft, x, y, s)
+        cur_frame[#cur_frame + 1] = tostring(s)
+        fb_draws[#fb_draws + 1] = { x = x, y = y, s = tostring(s) }
+    end,
     fb_get = function() return 255 end,
     fb_quant = function() frames[#frames + 1] = cur_frame; cur_frame = {} end,
     fb_refresh = function() end,
@@ -410,7 +417,7 @@ end
 
 -- 复位每个用例的桩状态
 local function reset_state()
-    calls = {}
+    calls, fb_draws = {}, {}
     sync_remote_ret, sync_remote_err = nil, "request failed: not-in-test"
     sync_target_ret, sync_target_err = nil, nil
     sync_side, sync_why = "local", "same"
@@ -548,6 +555,19 @@ local rp = call_of("record_pages")
 check(rp and rp.idx == 12 and rp.n == 9,
     "离章必须记录本章真实页数（pages.json 缓存；云端跳章后 cur=12），实得 "
     .. tostring(rp and (tostring(rp.idx) .. "/" .. tostring(rp.n))))
+-- 章间加载提示：左下角小字「加载章节 标题」（旧版全屏清屏=闪屏卡顿，用户实证）
+txt = all_text()
+-- CAT 的 chapterIdx=12 ↔ 标题「第3章」
+check(txt:find("加载章节 第3章", 1, true) ~= nil,
+    "章间必须出现左下角加载提示（加载章节 第3章），实得 " .. txt:sub(1, 200))
+check(txt:find("准备章节", 1, true) == nil, "旧版全屏清屏文案必须绝迹")
+local hint_draw
+for _, d in ipairs(fb_draws) do
+    if d.s:find("加载章节", 1, true) then hint_draw = d end
+end
+check(hint_draw ~= nil and hint_draw.y >= 700,
+    "加载提示必须画在左下角（y≥700），实得 "
+    .. tostring(hint_draw and (hint_draw.x .. "/" .. hint_draw.y)))
 
 -- 6) 云端落后本地：留在本地页码，不许谎称已同步
 Config.set("progress_sync", true)

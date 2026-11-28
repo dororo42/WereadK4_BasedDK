@@ -114,6 +114,9 @@ run_case M23_book_opts_dropped \
   '{ on_tick = on_tick, book_before = book_pos.before, book_total = book_pos.total })' \
   '{ on_tick = on_tick })'
 # M24/M25 专测书架 50 本分页（用户口径 2026-11-28 推翻 10 本极简）——shelf.lua 变异
+run_case M26_loading_hint_gone \
+  'loading_hint(ch.title)' \
+  '-- loading_hint(ch.title)'
 run_case_in shelf.lua M24_shelf_trim_10 \
   'local MAX_ITEMS = 50' \
   'local MAX_ITEMS = 10'

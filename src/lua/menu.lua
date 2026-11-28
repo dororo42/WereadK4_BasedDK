@@ -430,6 +430,23 @@ local function resolve_book_title(book_id, chapters)
     return tostring(book_id), nil, false
 end
 
+-- 章间加载提示（左下角小字，不全屏清屏）：旧版「准备章节」走 clear_screen——
+-- 全白 + FULL 刷新，每换一章全屏闪一下，用户实证「卡顿感」。新提示只画左下角
+-- 小字（盖一块小白底防旧墨迹干扰）+ PARTIAL 部分刷新（快、不闪），上一页保持
+-- 可见，正文由 Reader.open 重绘。文案=「加载章节 标题」。
+local function loading_hint(title)
+    local text = "加载章节 " .. clip(title, 16)
+    if ft_small then
+        local w = wr.font_width(ft_small, text)
+        wr.fb_fill(8, wr.fb_h() - 34, w + 14, 26, 0x00)
+        wr.fb_text_ft(ft_small, 14, wr.fb_h() - 30, text, 0xFF)
+    else
+        wr.fb_text(14, wr.fb_h() - 30, text, 1, 0xFF)
+    end
+    wr.fb_quant()
+    wr.fb_refresh(0)                    -- PARTIAL：局部快刷
+end
+
 local function read_book(book_id, force_sync)
     local chapters, cerr = Download.fetch_catalog(book_id)
     if not chapters or #chapters == 0 then
@@ -451,7 +468,7 @@ local function read_book(book_id, force_sync)
 
     while true do
         local ch = Download.find_chapter(chapters, cur_idx)
-        Auth.clear_screen("准备章节: " .. clip(ch.title, 16))
+        loading_hint(ch.title)
         -- body 不叫 text：外层 text() 是渲染helper，遮蔽它会让后续误用静默变成字符串拼接
         local body, terr = Download.ensure_chapter(book_id, chapters, cur_idx, sess)
         if not body then
