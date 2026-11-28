@@ -59,8 +59,11 @@ function Auth.draw_login_screen(url, title, hint)
     for i = 1, n do
         for j = 1, n do
             if matrix[i][j] > 0 then
+                -- fb 墨量语义（wrbridge fb_image 头注释同尺）：0x00=白 0xFF=黑。
+                -- 白底(0x00)上的模块必须用黑(0xFF)——UI 改版把底从黑翻白时模块色
+                -- 没跟着翻，白上白=屏上只见标题提示不见码（真机 11-28 用户实证）
                 wr.fb_fill(x0 + (j - 1 + quiet) * block, y0 + (i - 1 + quiet) * block,
-                           block, block, 0x00)
+                           block, block, 0xFF)
             end
         end
     end
@@ -251,7 +254,13 @@ function Auth.login(display_cb, progress_cb)
             end
             progress_cb("扫码成功，获取账号信息…")
             local account, cerr = Auth._complete(vid, token, jar, cred.refresh)
-            if account then return account end
+            if account then
+                -- 新凭据落地 → 旧的失效/无网结论作废。不复位的话 Auth.status()
+                -- 一直停在「离线·登录失效」，设置同位入口扫码重登后仍显示
+                -- 「扫码重新登录」回不去退出（真机 11-28 复盘）。
+                Auth.last_renew_result = nil
+                return account
+            end
             if cerr == "no_apikey" then
                 return nil, "未获取到 API Key：该账号未开通微信读书 Skill" ..
                     "（App → 我 → 设置 → 微信读书 Skill → 获取 API Key 后重扫）"

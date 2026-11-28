@@ -1,5 +1,36 @@
 # LOG — 动作日志（ub-mode）
 
+### 用户复验三问题修复（设置失效态翻位 / QR 白上白 / 退出系统报错）
+
+888e3bc 部署后用户真机复验报三问题，设备日志与代码核实各得一个根因：
+
+1. **设置「退出账号」离线态不翻位**（[src/lua/menu.lua](../src/lua/menu.lua)）：同位入口
+   判据只有 `Api.has_login()`（auth.json 存在性），会话失效后 auth.json 仍在、续期结论
+   `expired` 只进了页脚状态行——用户实证「账号已离线还叫人退出账号」。修复：name_fn 与
+   action 分支同判据 `has_login and Auth.status() ~= "离线·登录失效"`（离线·无网络不翻：
+   没网也扫不了码，凭据未知保持退出语义）。连带根因 [src/lua/auth.lua](../src/lua/auth.lua)：
+   扫码重登成功路径不复位 `Auth.last_renew_result`，status 会永远停在「离线·登录失效」、
+   入口卡死在扫码态——补 `last_renew_result = nil` 复位。
+2. **扫码 QR 不出现**（[src/lua/auth.lua](../src/lua/auth.lua)）：UI 紧凑化批次把登录屏
+   底色从黑(0xFF)翻成白(0x00)时，QR 模块色没跟着翻——白底画白模块=只见标题提示不见码。
+   C 层极性铁证（wrbridge fb_image 头注释：fb 墨量 0x00=白 0xFF=黑；api_smoke 的 QR
+   自检模块用 0xFF 黑=可扫）。修复：模块改 0xFF。
+3. **退出仍弹系统报错**（[kual/bin/start.sh](../kual/bin/start.sh) v4）：/var/log/messages
+   三次退出全见 `KindletBooklet:stop:timeTaken=403656/117656ms`（恰等于当次 app 运行时长）
+   + KindletExecutionException "Failed to transition to shutdown state" +
+   KindletExecutionExceptionOnKill——KUAL 的菜单 action **同步等待 start.sh 返回**，stop
+   挂满全程、app 退出才收尾抛异常弹窗。修复：主体转后台子 shell、wrapper 立即返回，
+   KUAL stop 在点击瞬间干净收尾（app 由 init 收养——v3 的 403s 挂起实证 KUAL 期间不杀子进程）。
+
+**测试**（26 套全绿）：menu_ui_test 新增 13b（失效态翻位：不得走 logout、必须发起出码、
+屏显「扫码重新登录」）。变异 21/21 全杀（新增 M20 label 判据回退/M22 action 判据回退）。
+**设备实证**（部署两件套全绿 PIXEL-CHECK PASS/EXIT=0）：start.sh v4 wrapper `sh start.sh`
+**0.01s 返回**（v3 同路径同步挂满 app 运行时长）、主体后台正常起停（SIGSTOP→killall→
+SIGCONT 序列干净）；qr-color-probe.lua（kit 新增）码区网格采样 dark=584（旧 bug 形态=0）
+**QR-VISIBLE**。待用户复验：失效态下设置项翻位与扫码出码、KUAL 点击/退出不再弹「系统报错」。
+注：翻位发生在任一在线动作的续期探测之后（状态行设计不触网）——全新启动会话需先做一次
+在线动作（开书架/继续阅读/检查连接）再进设置才看到翻位。
+
 ### 已下载四问题修复批次收尾 + 设备日志核出两修复（rt 缺 psvts / 同形书名永久嫌疑）
 
 orbital_handoff 接手 11-23 批次（书名根因+跨章续读+删除入口前置+epub 核实，当时设备掉线

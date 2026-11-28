@@ -656,11 +656,17 @@ local function settings_screen()
         -- 账号
         { name = "云端进度", key = "progress_sync",
           opts = { {label="开",v=true},{label="关",v=false} } },
-        -- 同一位置不同状态：已登录=退出账号（确认后清登录态，凭据改名保留）；
-        -- 未登录=扫码重新登录（用户显式发起，绝不自动出码）。
-        { name_fn = function() return Api.has_login() and "退出账号" or "扫码重新登录" end,
+        -- 同一位置不同状态：登录有效=退出账号（确认后清登录态，凭据改名保留）；
+        -- 未登录或登录已失效=扫码重新登录（用户显式发起，绝不自动出码）。
+        -- 判据必须含 Auth.status：会话失效后 auth.json 仍在（has_login 恒真），
+        -- 只看它会「离线了还叫你退出账号」（真机 11-28 用户实证）。离线·无网络
+        -- 不翻——没网也扫不了码，凭据状态未知时保持退出语义。
+        { name_fn = function()
+              return Api.has_login() and Auth.status() ~= "离线·登录失效"
+                  and "退出账号" or "扫码重新登录"
+          end,
           action = function()
-              if Api.has_login() then
+              if Api.has_login() and Auth.status() ~= "离线·登录失效" then
                   if confirm("退出后需要重新扫码登录，确定退出？") then
                       local ok = Auth.logout()
                       show(ok and "已退出账号" or "退出失败（登录态仍在）", true)

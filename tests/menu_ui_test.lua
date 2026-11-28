@@ -669,6 +669,26 @@ check(post:find("测试号", 1, true) == nil, "退出后主菜单不得再显示
     .. post:sub(1, 120))
 check(post:find("扫码登录", 1, true) ~= nil, "退出后主菜单必须提供扫码登录入口")
 
+-- 13b) 设置 → 账号项（登录失效态）：auth.json 还在（has_login=true）但续期结论已
+--      expired → 同一位置必须翻成「扫码重新登录」并直进扫码，不得再叫人退出账号
+--      （真机 11-28 实证：旧判据只看 has_login，离线态仍显示「退出账号」）
+reset_state()
+auth_status_ret = "离线·登录失效"
+auth_login_ret = { name = "重连号" }
+keys("Down", "Down", "Down", "Press",              -- 主菜单 → 设置
+     "Down", "Down", "Down", "Down", "Down", "Down", "Press",   -- 账号项
+     "Back")                                        -- 登录回执后退出设置收敛
+ok, err = run_menu()
+check(ok, "失效态账号项应跑通，实得 " .. tostring(err))
+check(count_of("auth_logout") == 0, "失效态不得走退出账号流程，实得 "
+    .. count_of("auth_logout"))
+check(call_of("auth_login") ~= nil, "失效态账号项必须发起扫码登录")
+check(call_of("draw_login_screen") ~= nil, "失效态扫码必须屏上出码")
+txt = all_text()
+check(txt:find("扫码重新登录", 1, true) ~= nil, "失效态同一位置必须显示「扫码重新登录」，实得 "
+    .. txt:sub(1, 200))
+check(txt:find("登录成功: 重连号", 1, true) ~= nil, "扫码登录成功要有回执，实得 " .. txt:sub(-200))
+
 -- 14) 设置 → 账号项（未登录态）=「扫码重新登录」：显式发起出码，成功后同一位置
 --     翻转为「退出账号」（两者同位不同态）
 reset_state()

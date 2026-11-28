@@ -80,5 +80,12 @@ run_case M18_resolve_ignores_ok_flag \
 run_case M19_ok_flag_dropped_at_save \
   'Download.save_manifest(book_id, book_title, chapters, book_author, title_ok)' \
   'Download.save_manifest(book_id, book_title, chapters, book_author)'
+# M20/M22 专测设置账号项失效态翻位（真机 11-28 实证：只看 has_login 离线态仍叫人退出）
+run_case M20_label_ignores_expired \
+  'return Api.has_login() and Auth.status() ~= "离线·登录失效"' \
+  'return Api.has_login()'
+run_case M22_action_ignores_expired \
+  'if Api.has_login() and Auth.status() ~= "离线·登录失效" then' \
+  'if Api.has_login() then'
 
 cmp -s /tmp/menu.orig src/lua/menu.lua && echo "RESTORE-OK  tree identical to backup" >> "$MUT" || echo "RESTORE-MISMATCH" >> "$MUT"
