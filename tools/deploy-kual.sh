@@ -11,6 +11,11 @@ fi
 : "${K4_HOST:?需要 K4_HOST —— cp tools/k4-env.example.sh tools/k4-env.local.sh 并填设备地址}"
 K4_PORT="${K4_PORT:-2222}"
 
+# setsid-mini：Kindlet stop 等满进程组（121s 实证），body 必须经它转新会话——
+# 每次部署时重编（build/ 不入库，源码 tools/setsid.c + Makefile 目标可复现）。
+make -C "$ROOT" setsid >/dev/null
+scp -P "$K4_PORT" -q "$ROOT/build/setsid" "$K4_HOST:/mnt/us/weread/setsid.new"
+
 for f in start.sh diagnose.sh recover.sh; do
     scp -P "$K4_PORT" -q "$ROOT/kual/bin/$f" "$K4_HOST:/mnt/us/weread/$f.new"
 done
@@ -19,5 +24,7 @@ ssh -p "$K4_PORT" "$K4_HOST" '
         mv "/mnt/us/weread/$f.new" "/mnt/us/weread/$f"
         chmod 755 "/mnt/us/weread/$f"
     done
+    mv /mnt/us/weread/setsid.new /mnt/us/weread/setsid
+    chmod 755 /mnt/us/weread/setsid
     echo "kual scripts deployed:"
-    ls -la /mnt/us/weread/*.sh'
+    ls -la /mnt/us/weread/*.sh /mnt/us/weread/setsid'

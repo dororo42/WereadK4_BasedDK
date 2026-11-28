@@ -9,7 +9,7 @@ LDFLAGS := -static
 
 BUILD := build
 
-.PHONY: all clean fbtest weread weread-dyn host-selftest
+.PHONY: all clean fbtest weread weread-dyn setsid host-selftest
 
 all: fbtest weread
 
@@ -59,6 +59,14 @@ CURL_INC := vendor/curl-7.29.0/include
 DKCURL   := vendor/duokan/lib/libcurl.so.4.3.0
 
 weread-dyn: $(BUILD)/weread-dyn
+
+# setsid-mini：KUAL 的 Kindlet stop 等满整个进程组（真机 121s stop 实证），shell
+# 后台逃不掉进程组——body 必须经它转新会话，app 才与 Kindlet 树无关（见 tools/setsid.c）
+setsid: $(BUILD)/setsid
+
+$(BUILD)/setsid: tools/setsid.c
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) -o $@ tools/setsid.c
 
 $(BUILD)/weread-dyn: $(WEREAD_SRCS) src/device/net.c $(WEREAD_HDRS) src/device/net.h $(LUAJIT_A) $(FT_A) $(DKCURL)
 	@mkdir -p $(BUILD)

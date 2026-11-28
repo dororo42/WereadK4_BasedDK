@@ -1,5 +1,24 @@
 # LOG — 动作日志（ub-mode）
 
+### 退出「发生错误/联系 Kindle 支持」根因实锤：Kindlet stop 等满进程组 → setsid 逃新会话
+
+用户复验报弹窗原文「发生错误，需要联系 Kindle 支持」，仍出现。**v4 只修了一半**——
+自触发退出循环（killall → 4s 后快照）抓到决定性证据：`KindletBooklet:stop:timeTaken=
+121476ms`，wrapper 已实测秒回，stop 仍等满 app 全程 → framework 等的是**整个进程组**，
+shell 的 `cmd &` 逃不出组（孤儿化不改组）——app 退出（cvm 解冻）时 stop 才收尾并抛
+KindletExecutionException 弹窗。v4 误判「等 action 返回」，实为「等进程组存活」。
+
+**修复**（提交随本轮）：设备 BusyBox 1.7.2 无 setsid applet → 自编
+[tools/setsid.c](../tools/setsid.c)（fork+setsid+execvp，静态 2.9MB，Makefile 目标
+`setsid`，[tools/deploy-kual.sh](../tools/deploy-kual.sh) 每次部署重编推送），
+[start.sh v5](../kual/bin/start.sh) 的 body 经 `/mnt/us/weread/setsid /bin/sh … &`
+转**新会话**——app 与 Kindlet 进程组彻底无关，stop 在点击瞬间真正收尾。
+真机验证：app `pid=25631 ppid=25616 sid=25616`（独立会话），残留旧 body 清理。
+
+**取证方法教训**：ssh 后台观察哨活不过会话关闭（dropbear 杀会话子进程）；messages
+轮转频繁（65KB→2.6KB），退出时刻的 framework 日志必须当场抓——「自触发退出循环
+（killall → sleep 4 → cp messages → grep）」是可复现的取证打法，不依赖用户配合时机。
+
 ### 书架 50 本分页（用户推翻 10 本极简口径）+ 全书页码「旧实例」误报澄清
 
 **书架最近 50 本**（[src/lua/shelf.lua](../src/lua/shelf.lua)）：用户口径 2026-11-28「书架

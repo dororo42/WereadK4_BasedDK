@@ -1,17 +1,18 @@
 #!/bin/sh
-# start.sh — WereadK4_BasedDK 的 KUAL 启动器（v4：主体后台脱离，wrapper 立即返回）。
+# start.sh — WereadK4_BasedDK 的 KUAL 启动器（v5：body 经 setsid 转新会话）。
 #
 # KUAL 执行机制（k4weread.sh 取证）：菜单点击后 KUAL 自杀退出，本脚本经 MKK su
 # 在后台执行，stderr 追加到 /var/tmp/KUAL.log，cwd=扩展目录。menu.json 启动项
 # exitmenu:true 已修复（v2 时为 false：framework stop 强杀活 KUAL → framework
 # 弹"发生错误"+重启，用户实证）。
 #
-# v4（真机 11-28 /var/log/messages 实证）：KUAL 的菜单 action **同步等待本脚本
-# 返回**——三次退出全部出现 KindletBooklet:stop:timeTaken=403656/117656ms（恰等于
-# 当次 app 运行时长）+ KindletExecutionException "Failed to transition to shutdown
-# state" + KindletExecutionExceptionOnKill → framework 弹「系统报错」。修复：主体
-# 转后台子 shell，wrapper 立即返回——KUAL 的 stop 在点击瞬间干净收尾，异常源消除；
-# app 由 init 收养继续运行（KUAL 挂起期间从不杀子进程，v3 的 403s stop 挂起实证）。
+# v5 修正根因（v4 只修了一半）：wrapper 秒回后 KindletBooklet:stop 仍等满 app
+# 全程（20:25 实证 timeTaken=121476ms）——framework 等的是**整个进程组**，shell
+# 的 `cmd &` 逃不出组（孤儿化不改组），app 退出（解冻）时 stop 才收尾并抛
+# KindletExecutionException "Failed to transition to shutdown state" → 弹
+# 「发生错误，请联系 Kindle 支持」。设备 BusyBox 1.7.2 无 setsid applet →
+# 自编 setsid-mini（tools/setsid.c，Makefile 目标 setsid）：body 经它转**新会话**，
+# 与 Kindlet 进程组彻底无关，stop 在点击瞬间真正收尾。app 退出后的 CONT/重绘链不变。
 #
 # framework 处理（v3 = koreader.sh K4 默认路径同款，退出无缝无树 logo）：
 #   framework 服务保留，cvm SIGSTOP 冻结（防盖屏）、volumd SIGSTOP（抑制 USBMS）；
@@ -33,7 +34,7 @@ if [ "$1" != "--body" ]; then
         /*) SELF="$0" ;;
         *)  SELF="$(pwd)/$0" ;;
     esac
-    /bin/sh "$SELF" --body >/dev/null 2>&1 &
+    /mnt/us/weread/setsid /bin/sh "$SELF" --body >/dev/null 2>&1 &
     exit 0
 fi
 
