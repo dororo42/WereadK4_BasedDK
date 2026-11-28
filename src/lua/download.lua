@@ -726,18 +726,42 @@ function Download.ensure_chapter_images(book_id, chapter_uid)
     return dir
 end
 
+-- 资产目录能否按 reader.load_image_block 的口径（原名 / 剥 CB_<bookId>_ 前缀）
+-- 找到正文里的每个图标记。数字 ID 书的 gateway tar 成员哈希与正文 src 不同源
+-- （真机 3300116649 实证：tar 解包"成功"落盘 50nAHD…jpg，正文标记要 5YDALK…jpg，
+-- 中段同首尾异=同图两套命名）——这种"假成功"必须掉到按 src URL 的远端通道
+-- （文件名与标记天然同源）。目录后缀扫描口径太重，核对不复刻。
+local function asset_covers_markers(dir, text)
+    for name in text:gmatch("\1IMG:([^\1]+)\1") do
+        local ok = false
+        for _, cand in ipairs({ name, name:match("^CB_[^_]+_(.+)$") }) do
+            if cand then
+                local f = io.open(dir .. "/" .. cand, "rb")
+                if f then f:close() ok = true break end
+            end
+        end
+        if not ok then return false end
+    end
+    return true
+end
+
 -- 正文里带图标记（\1IMG:）却缺资产 → 补一次。已 spool 的章也要走这里：
 -- 早于图片功能落盘的书，重下时被 is_spooled 跳过、打开时被缓存早退跳过，
 -- 于是没有任何路径能补图（用户实证「新下载的书还是没有图片」的另一半成因）。
--- 两条通道按序试：chapter.tar（gateway/web 给 URL）→ 正文 xhtml 里的绝对 URL。
+-- 两条通道按序试：chapter.tar（gateway/web 给 URL）→ 正文 xhtml 里的绝对 URL；
+-- tar 通道只在解包名能覆盖全部标记时才算成功。
 local function backfill_assets(book_id, ch, text)
     if not ch or not text or not text:find("\1IMG:") then return end
     local dir, aerr = Download.ensure_chapter_assets(
         book_id, ch.chapterUid, ch.chapterIdx, ch.tar)
+    local why = aerr
+    if dir and not asset_covers_markers(dir, text) then
+        dir, why = nil, "tar 成员名与正文标记不同源（假成功）"
+    end
     if dir then return end
     local _, ierr = Download.ensure_chapter_images(book_id, ch.chapterUid)
     Log.info(string.format("assets ch%s: %s / images: %s",
-        tostring(ch.chapterIdx), tostring(aerr), tostring(ierr)))
+        tostring(ch.chapterIdx), tostring(why), tostring(ierr)))
 end
 
 ------------------------------------------------------------------ 删除（已下载管理）

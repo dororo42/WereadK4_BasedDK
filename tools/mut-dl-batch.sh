@@ -105,6 +105,17 @@ end' \
   run_case X14_suspect_ignores_ok_flag download.lua dl \
     'and m.title_ok ~= true' \
     'and true'
+  # ---- 图片标记覆盖核对（真机 3300116649：tar 成员名与正文标记不同源）----
+  run_case X15_skip_remote_fallback download.lua dl \
+    'if dir and not asset_covers_markers(dir, text) then' \
+    'if false then'
+  run_case X16_cover_never_satisfied download.lua dl \
+    'if dir and not asset_covers_markers(dir, text) then' \
+    'if dir then'
+  # ---- 书目层单本删除（两段式：动作行 → 选书 → 确认）----
+  run_case X17_del_one_wrong_target lib/downloaded.lua ui \
+    'Download.delete_book(target.bookId)' \
+    'Download.delete_book(all[1].bookId)'
 
   # ---- lib/downloaded.lua：自愈触发 + 自愈内容 + 跨章续读 ----
   run_case X4_suspect_not_healed lib/downloaded.lua dn \

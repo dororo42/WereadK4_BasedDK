@@ -25,14 +25,16 @@ Config.PATH = TMP
 
 ------------------------------------------------------------------ wr mock
 -- 宽度按字节算：汉字 3 字节 → 39px，540px 行宽固定 13 字/行（折行结果可预测）。
-local drawn, keys
+local drawn, keys, texts = {}, {}, {}
 wr = {
     fb_open = function() return true end,
     fb_close = function() end,
     fb_w = function() return 600 end,
     fb_h = function() return 800 end,
     fb_fill = function() end,
-    fb_text = function() end,
+    fb_text = function(x, y, s, _f, c)
+        texts[#texts + 1] = { x = x, y = y, s = tostring(s), c = c }
+    end,
     fb_text_ft = function(_, _, y, s) drawn[#drawn + 1] = { y = y, s = tostring(s) } end,
     fb_quant = function() end,
     fb_refresh = function() end,
@@ -188,6 +190,26 @@ os.execute("rmdir '" .. IMG_DIR .. "'")
 wr.image_decode = nil
 wr.image_scale = nil
 wr.fb_image = nil
+
+-- 8) 页脚几何：标题居左、页码居右更靠下、黑字（用户要求页码更靠右下+灰字改黑）
+texts = {}
+keys = { "Back" }
+Reader.open(TEXT, "标题", 1)
+local pg_txt, ttl_txt
+for _, t in ipairs(texts) do
+    if t.s:match("^%d+/%d+$") then pg_txt = t end
+    if t.s == "标题" then ttl_txt = t end
+end
+check(pg_txt ~= nil, "页脚必须绘制页码 p/t 文本")
+check(pg_txt and pg_txt.x == 600 - 16 - #pg_txt.s * 8,
+    "页码必须右对齐（右缘距边 16px），实得 x=" .. tostring(pg_txt and pg_txt.x))
+check(pg_txt and pg_txt.y == 800 - 44 + 20,
+    "页码必须更靠下（页脚区 +20），实得 y=" .. tostring(pg_txt and pg_txt.y))
+check(pg_txt and pg_txt.c == 0xFF, "页码必须黑字（灰字改黑），实得 " .. tostring(pg_txt and pg_txt.c))
+check(ttl_txt ~= nil and ttl_txt.x == 16 and ttl_txt.y == pg_txt.y,
+    "标题必须与页码同行且居左 x=16，实得 "
+    .. tostring(ttl_txt and (ttl_txt.x .. "/" .. ttl_txt.y)))
+check(ttl_txt and ttl_txt.c == 0xFF, "页脚标题必须黑字，实得 " .. tostring(ttl_txt and ttl_txt.c))
 
 Config.PATH = path_saved
 os.remove(TMP)

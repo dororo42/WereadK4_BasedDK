@@ -190,6 +190,44 @@ check(Download.load_manifest("50505").title_ok == true, "title_ok 应随 manifes
 check(Download.load_manifest("40405").title_ok == nil,
     "不带确认位不得伪造字段（旧 manifest 语义不变）")
 
+-- 9) backfill_assets 的标记覆盖核对（经 ensure_chapter 缓存路径驱动）：
+--    数字 ID 书的 gateway tar 成员哈希与正文 src 不同源（真机 3300116649 实证），
+--    tar 解包"成功"但落盘名对不上标记 → 必须掉到按 src URL 的远端通道。
+do
+    local saved_asset_dir_const = Download.ASSET_DIR
+    Download.ASSET_DIR = DIR .. "/imgcache"
+    local img_calls = {}
+    local orig_a = Download.ensure_chapter_assets
+    local orig_i = Download.ensure_chapter_images
+    Download.save_manifest("60606", "有图书", CHS, nil)
+    Download.save_chapter("60606", 1, "第一章", "图前\1IMG:want-a.jpg\1图后")
+    local wdir = Download.asset_dir("60606", "u1")
+    os.execute("mkdir -p '" .. wdir .. "'")
+    local put = function()
+        local f = io.open(wdir .. "/want-a.jpg", "wb")
+        if f then f:write("X") f:close() end
+    end
+    local clear = function() os.execute("rm -f '" .. wdir .. "/want-a.jpg'") end
+    Download.ensure_chapter_images = function() img_calls[#img_calls + 1] = true return nil end
+    -- 覆盖情形：目录里有标记名文件 → 不再走远端
+    put()
+    Download.ensure_chapter_assets = function() return wdir end
+    Download.ensure_chapter("60606", CHS, 1, nil)
+    check(#img_calls == 0, "标记已被覆盖时不得再走远端通道，实得 " .. #img_calls)
+    -- 假成功情形：tar 通道"成功"但解包名对不上标记 → 必须走远端
+    clear()
+    Download.ensure_chapter("60606", CHS, 1, nil)
+    check(#img_calls == 1, "tar 成员名与标记不同源时必须掉到远端通道，实得 " .. #img_calls)
+    -- tar 失败情形：同样走远端
+    Download.ensure_chapter_assets = function() return nil, "tar fetch failed" end
+    Download.ensure_chapter("60606", CHS, 1, nil)
+    check(#img_calls == 2, "tar 失败时走远端通道，实得 " .. #img_calls)
+    Download.ensure_chapter_assets = orig_a
+    Download.ensure_chapter_images = orig_i
+    Download.ASSET_DIR = saved_asset_dir_const
+    os.execute("rm -rf '" .. wdir .. "'")
+end
+
 -- 8) tar 解析：512B POSIX ustar 合成字节（name/size 八进制/512 对齐）
 local function tar_member(name, data)
     local f = { name, string.rep("\0", 100 - #name),

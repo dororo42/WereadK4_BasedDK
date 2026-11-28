@@ -781,7 +781,7 @@ reader_ret_seq = {                       -- 两次 open 都 next_chapter → 打
     { page = 2, total_pages = 9, action = "next_chapter" },
 }
 keys("Down", "Down", "Press",               -- 主菜单 → 已下载（第 3 项）
-     "Press",                                -- 书目第 1 行
+     "Down", "Down", "Press",                -- 书目：动作行 2 行在前，第 1 本书 = 第 3 行
      "Down", "Down", "Press")                -- 章列表：动作行 2 行在前，第 10 章 = 第 3 行
 ok, err = run_menu()
 check(ok, "跨章续读应跑通，实得 " .. tostring(err))
@@ -816,7 +816,7 @@ dl_chs = {
 }
 reader_ret = { page = 2, total_pages = 9, action = "prev_chapter" }
 keys("Down", "Down", "Press",               -- 主菜单 → 已下载（第 3 项）
-     "Press",                                -- 书目第 1 行
+     "Down", "Down", "Press",                -- 书目：动作行 2 行在前，第 1 本书 = 第 3 行
      "Down", "Down", "Down", "Press")        -- 章列表第 4 行 = 第 12 章
 ok, err = run_menu()
 check(ok, "prev 跨章回退应跑通，实得 " .. tostring(err))
@@ -844,7 +844,7 @@ dl_chs = {
     { chapterIdx = 12, chapterUid = "u12", title = "第12章", text = "正文十二" },
 }
 keys("Down", "Down", "Press",
-     "Press",                                -- 进入书
+     "Down", "Down", "Press",                -- 书目：动作行 2 行在前，进入第 1 本书
      "Down", "Press",                        -- 章列表第 2 行 = 删除本书下载
      "Press")                                -- 确认屏中键
 ok, err = run_menu()
@@ -856,6 +856,33 @@ txt = all_text()
 check(txt:find("删除本书下载", 1, true) ~= nil, "章列表必须看得见删除入口")
 check(txt:find("删除《B77真书名》", 1, true) ~= nil, "破坏性确认必须写明书名")
 check(txt:find("已删除本书", 1, true) ~= nil, "删除要有回执")
+
+-- 17b) 书目层单本删除：动作行前置 + 目标=当前高亮书（label_fn 实时刷新）。
+--      真机 11-28 实证：书目层只有批量删除，用户找不到单本删除。
+reset_state()
+dl_books = {
+    { bookId = "B77", title = "甲书", chapters_total = 3, chapters_down = 2,
+      bytes = 2048, last_download = 2 },
+    { bookId = "B88", title = "乙书", chapters_total = 3, chapters_down = 1,
+      bytes = 1024, last_download = 1 },
+}
+keys("Down", "Down", "Press",               -- 主菜单 → 已下载（第 3 项）
+     "Press",                                 -- 第 1 行 = 「─ 删除单本书…」→ 选书列表
+     "Down",                                  -- 选第 2 本（乙书）
+     "Press",                                 -- → 确认屏
+     "Press")                                 -- 确认屏中键
+ok, err = run_menu()
+check(ok, "书目层单本删除应跑通，实得 " .. tostring(err))
+local dbook2 = call_of("dl_delete_book")
+check(dbook2 ~= nil and dbook2.id == "B88",
+    "选书列表必须删除所选书（乙书），实得 " .. tostring(dbook2 and dbook2.id))
+txt = all_text()
+check(txt:find("删除单本书", 1, true) ~= nil,
+    "书目层必须看得见单本删除入口，实得 " .. txt:sub(1, 200))
+check(txt:find("删除单本书 · 中键选择 Back 取消", 1, true) ~= nil,
+    "选书列表必须可取消（Back），实得 " .. txt:sub(1, 200))
+check(txt:find("删除《乙书》全部下载内容", 1, true) ~= nil,
+    "确认屏必须写明目标书名")
 
 -- 18) rt 离章上报懒抽 psvts：缓存命中的会话没有 psvts（真机 11-23/11-24 实证
 --     整场 NO-PSVTS、App 时长页不涨）。离章有余量时长时必须补抽，上报拿到的

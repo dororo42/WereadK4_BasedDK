@@ -86,9 +86,9 @@ local function draw()
         return (FT_MODE and ft_small) and (wr.font_width(ft_small, s) or #s * 10) or #s * 10
     end
     if ft_small then
-        wr.fb_text_ft(ft_small, W - 16 - small_w(clock), 22, clock, 0x60)
+        wr.fb_text_ft(ft_small, W - 16 - small_w(clock), 22, clock, 0xFF)
     else
-        wr.fb_text(W - 16 - small_w(clock), 22, clock, 1, 0x60)
+        wr.fb_text(W - 16 - small_w(clock), 22, clock, 1, 0xFF)
     end
     wr.fb_fill(16, 14 + TITLE_H, W - 32, 2, 0xFF)           -- 分隔线
 
@@ -103,12 +103,12 @@ local function draw()
     end
 
     if ft_small then
-        wr.fb_text_ft(ft_small, 16, H - 40, "上下移动  中键选择  返回退出", 0x60)
+        wr.fb_text_ft(ft_small, 16, H - 40, "上下移动  中键选择  返回退出", 0xFF)
         -- 页脚右侧账号状态（Auth.status 不触网；探测入口=「检查连接」）
-        wr.fb_text_ft(ft_small, W - 16 - small_w(account_status), H - 40, account_status, 0x60)
+        wr.fb_text_ft(ft_small, W - 16 - small_w(account_status), H - 40, account_status, 0xFF)
     else
-        wr.fb_text(16, H - 26, "Up/Down:move  Center:select  Back:exit", 1, 0x60)
-        wr.fb_text(W - 16 - small_w(account_status), H - 26, account_status, 1, 0x60)
+        wr.fb_text(16, H - 26, "Up/Down:move  Center:select  Back:exit", 1, 0xFF)
+        wr.fb_text(W - 16 - small_w(account_status), H - 26, account_status, 1, 0xFF)
     end
     wr.fb_quant()      -- Duokan 16 级量化（幂等，绘制期统一收敛）
     wr.fb_refresh(0)   -- partial 不闪
@@ -122,9 +122,9 @@ local function show(msg, keep_screen)
     wr.fb_fill(16, 14 + TITLE_H, W - 32, 2, 0xFF)
     text(22, Y0 + 20, msg, 0xFF, ft_main)
     if ft_small then
-        wr.fb_text_ft(ft_small, 16, H - 40, "按任意键返回", 0x60)
+        wr.fb_text_ft(ft_small, 16, H - 40, "按任意键返回", 0xFF)
     else
-        wr.fb_text(16, H - 26, "press any key to go back", 1, 0x60)
+        wr.fb_text(16, H - 26, "press any key to go back", 1, 0xFF)
     end
     wr.fb_quant()
     wr.fb_refresh(0)
@@ -137,7 +137,7 @@ local function confirm(msg)
     wr.fb_fill(0, 0, W, H, 0x00)
     text(22, Y0 + 20, msg, 0xFF, ft_main)
     if ft_small then
-        wr.fb_text_ft(ft_small, 16, H - 40, "中键确认 · Back 取消", 0x60)
+        wr.fb_text_ft(ft_small, 16, H - 40, "中键确认 · Back 取消", 0xFF)
     end
     wr.fb_quant()
     wr.fb_refresh(0)
@@ -194,7 +194,7 @@ local function pick_chapter(chapters, cur_idx)
         if ft_small then
             wr.fb_text_ft(ft_small, 16, H - 40,
                 string.format("%d/%d 屏 · %d 章 · 上下移动 左右翻屏 中键跳转 返回取消",
-                    pg + 1, pages, #chapters), 0x60)
+                    pg + 1, pages, #chapters), 0xFF)
         end
         wr.fb_quant()
         wr.fb_refresh(0)
@@ -244,7 +244,7 @@ local function quick_menu(ch_title, items)
             end
         end
         if ft_small then
-            wr.fb_text_ft(ft_small, 16, H - 40, "上下移动 中键选择 返回继续阅读", 0x60)
+            wr.fb_text_ft(ft_small, 16, H - 40, "上下移动 中键选择 返回继续阅读", 0xFF)
         end
         wr.fb_quant()
         wr.fb_refresh(0)
@@ -372,7 +372,7 @@ local function status_screen(ft_main, ft_small)
     local function row(s, small)
         s = clip(s, small and 32 or 22)          -- 32×16px=512px < 600-24×2 ✓
         if small and ft_small then
-            wr.fb_text_ft(ft_small, 24, y, s, 0x40)
+            wr.fb_text_ft(ft_small, 24, y, s, 0xFF)
         elseif ft_main then
             wr.fb_text_ft(ft_main, 24, y, s, 0xFF)
         else
@@ -720,7 +720,7 @@ local function settings_screen()
             end
         end
         if ft_small then
-            wr.fb_text_ft(ft_small, 16, H - 40, "上下移动 中键进入 返回", 0x60)
+            wr.fb_text_ft(ft_small, 16, H - 40, "上下移动 中键进入 返回", 0xFF)
         end
         wr.fb_quant()
         wr.fb_refresh(0)

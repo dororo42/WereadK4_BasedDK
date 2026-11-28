@@ -67,7 +67,7 @@ local function draw_page(books, sel, ft_main, ft_small)
         end
     end
 
-    ft_center(ft_small, H - 44, string.format("最近阅读 %d 本 · 上下移动 中键选择 返回", n), 0x60)
+    ft_center(ft_small, H - 44, string.format("最近阅读 %d 本 · 上下移动 中键选择 返回", n), 0xFF)
     wr.fb_quant()
     wr.fb_refresh(0)
     return last - first + 1

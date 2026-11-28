@@ -56,7 +56,7 @@ local function list_loop(ft_main, ft_small, entries, header, sel_init)
             local pg = math.floor((sel - 1) / rows) + 1
             wr.fb_text_ft(ft_small, 16, wr.fb_h() - 40,
                 string.format("%d/%d 页 · %d 项 · 上下移动 左右翻页 中键选择 返回",
-                    pg, pages, #entries), 0x60)
+                    pg, pages, #entries), 0xFF)
         end
         wr.fb_quant()
         wr.fb_refresh(0)
@@ -103,7 +103,7 @@ local function confirm(ft_main, ft_small, title, msg)
     wr.fb_fill(16, 14 + 40, wr.fb_w() - 32, 2, 0xFF)
     ft_text(ft_main, 24, y, msg, 0xFF)
     if ft_small then
-        wr.fb_text_ft(ft_small, 24, y + 60, "中键确认删除 · Back 取消", 0x60)
+        wr.fb_text_ft(ft_small, 24, y + 60, "中键确认删除 · Back 取消", 0xFF)
     end
     wr.fb_quant()
     wr.fb_refresh(0)
@@ -119,7 +119,7 @@ local function toast(ft_main, ft_small, msg)
     wr.fb_fill(0, 0, wr.fb_w(), wr.fb_h(), 0x00)
     ft_text(ft_main, 24, 200, msg, 0xFF)
     if ft_small then
-        wr.fb_text_ft(ft_small, 24, 260, "任意键返回", 0x60)
+        wr.fb_text_ft(ft_small, 24, 260, "任意键返回", 0xFF)
     end
     wr.fb_quant()
     wr.fb_refresh(0)
@@ -257,8 +257,14 @@ function DL.browse()
             break
         end
 
-        -- 层 1：书目（label = 标题 + 已下载章数/大小）+ 批量删除动作行
-        local book_entries = {}
+        -- 层 1：书目（label = 标题 + 已下载章数/大小）+ 动作行前置（真机教训：
+        -- 沉底的动作行等于不存在）。单本删除走两段式（动作行 → 选书 → 确认）：
+        -- 「目标=当前高亮书」的动态行在回到顶部动作行的路上必然扫过别的书行，
+        -- 目标永远是动作行的邻居——语义歧义，真机推演否决。
+        local book_entries = {
+            { label = "─ 删除单本书…", action = "del_one" },
+            { label = "─ 批量删除（清空已下载）", action = "del_all" },
+        }
         for _, b in ipairs(all) do
             book_entries[#book_entries + 1] = {
                 label = string.format("%s（%d章 %s）", b.title, b.chapters_down, fmt_bytes(b.bytes)),
@@ -266,12 +272,32 @@ function DL.browse()
                 title = b.title,
             }
         end
-        book_entries[#book_entries + 1] = { label = "─ 批量删除（清空已下载）", action = "del_all" }
         local pick = list_loop(ft_main, ft_small, book_entries, "已下载书目")
         if not pick then break end
         local book = book_entries[pick]
 
-        if book.action == "del_all" then
+        if book.action == "del_one" then
+            -- 选书子列表（纯书目，无动作行）→ 确认 → 删除 → 重扫
+            local del_entries = {}
+            for _, b in ipairs(all) do
+                del_entries[#del_entries + 1] = {
+                    label = string.format("%s（%d章 %s）", b.title, b.chapters_down, fmt_bytes(b.bytes)),
+                    bookId = b.bookId,
+                    title = b.title,
+                }
+            end
+            local dsel = list_loop(ft_main, ft_small, del_entries,
+                "删除单本书 · 中键选择 Back 取消")
+            if dsel and del_entries[dsel] then
+                local target = del_entries[dsel]
+                if confirm(ft_main, ft_small, "删除本书",
+                    "删除《" .. tostring(target.title) .. "》全部下载内容？") then
+                    Download.delete_book(target.bookId)
+                    toast(ft_main, ft_small, "已删除本书")
+                end
+                all = Download.list_books()   -- 重扫书目
+            end
+        elseif book.action == "del_all" then
             if confirm(ft_main, ft_small, "批量删除",
                 "清空全部已下载内容（共 " .. #all .. " 本）？") then
                 Download.delete_all()

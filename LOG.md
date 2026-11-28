@@ -1,5 +1,38 @@
 # LOG — 动作日志（ub-mode）
 
+### 用户复验四问题（页码右下 / 新书无图 / 书目单本删除 / 灰字改黑）
+
+**1. 页码更靠右下**（[src/lua/reader.lua](../src/lua/reader.lua)）：页脚从「标题+页码」居中
+单串改为标题居左（x=16）、页码居右（右缘距边 16px）且下移 6px（页脚区 +20），灰字(0x60)
+改黑(0xFF)。[tests/reader_layout_test.lua](../tests/reader_layout_test.lua) §8 钉几何与颜色
+（fb_text 桩从 noop 扩展为记录 x/y/s/c——修正过一次 dot 调用无 self 的桩签名错误）。
+
+**2. 下载后依然没有图片**：真机探针实证《三十岁以后的写作课》（数字 ID 3300116649）ch1
+正文标记要 `IMG:CB_…_5YDALK…jpg`、gateway tar 解包落盘的却是 `50nAHD…jpg`——**同图
+不同哈希**（中段一致首尾异），ch40 双章对照同样形态。reader.load_image_block 的三级解析
+（原名/剥前缀/后缀扫描）对这种改名无解，图在盘上渲染不出。根因：tar 通道解包「成功」即
+返回、不核对名字覆盖（[src/lua/download.lua](../src/lua/download.lua) backfill_assets）。
+修复：新增 `asset_covers_markers` 按 reader 口径（原名/剥 CB_ 前缀）核对解包结果能否覆盖
+正文全部标记，不覆盖或 tar 失败 → 掉到按 xhtml src 精确 URL 的远端通道（文件名与标记
+天然同源；11-23 已在 CB_ 书真机验证 7/7）。已落盘的 .done 化石无碍——远端通道逐文件
+probe 幂等补齐。download_list_test §9 钉三态（覆盖→不走远端/假成功→走/tar 失败→走）。
+
+**3. 书目层单本删除**（[src/lua/lib/downloaded.lua](../src/lua/lib/downloaded.lua)）：
+动作行前置 + 两段式「─ 删除单本书… → 选书列表（可 Back 取消）→ 确认屏」。设计迭代有
+实证教训：先做过「目标=当前高亮书」的动态动作行，真机推演发现**回顶部动作行的路上必然
+扫过别的书行**（trace 插桩：sel=3→last=2，Up 经 sel=2 又把 last 打回 1）——目标永远是
+动作行的邻居，语义歧义，否决改两段式。list_loop 不加扩展（回退了 label_fn）。
+menu_ui_test 新增 17b（选书列表删除所选书+可取消文案），16/16b/17 键数随动作行×2 同步。
+
+**4. 灰字改黑**：menu.lua 13 处状态文字（时钟/页脚提示/账号状态/确认提示/翻页/运行状态行
+0x40）、downloaded.lua 3 处（列表提示/确认提示/toast 提示）、shelf.lua 页脚提示 0x60→
+0xFF；**书架作者保持灰**（shelf.lua:66，用户点名保留）。分隔线（fb_fill 0x40）非文字不动。
+
+**测试**（26 套全绿）：变异 38 例全杀（menu 21 + dl-batch 17，新增 X15/X16 覆盖核对两向、
+X17 删除目标错位）。rt-psvts 修复真机回报：用户 10:40 会话 `rt exit: 89s -> 3 chunk(s)`——
+缓存阅读时长开始上报（前一轮 NO-PSVTS 修复的直接观测面生效）。设备部署+img-coverage-probe
+（kit 新增：标记名 BEFORE-EXISTS false → AFTER-EXISTS true）待设备回网（部署中途又休眠掉线）。
+
 ### 用户复验三问题修复（设置失效态翻位 / QR 白上白 / 退出系统报错）
 
 888e3bc 部署后用户真机复验报三问题，设备日志与代码核实各得一个根因：

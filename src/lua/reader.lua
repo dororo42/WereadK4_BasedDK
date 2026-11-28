@@ -301,9 +301,17 @@ function Reader.open(chapter_text, chapter_title, start_page, assets_dir, opts)
             end
             y = y + lh
         end
-        -- 页脚：标题 + 进度（16px 点阵定宽灰字居中：不占 freetype 槽位、不随正文字号）
-        local footer = string.format("%s  %d/%d", chapter_title or "", page, total_pages)
-        wr.fb_text(math.floor((W - #footer * 8) / 2), H - MARGIN_BOTTOM + 14, footer, 1, 0x60)
+        -- 页脚：标题居左、页码居右更靠下（用户要求页码更靠右下），16px 点阵定宽
+        -- （不占 freetype 槽位、不随正文字号）。标题按字节宽裁剪（点阵 8px/字节，
+        -- 汉字 3 字节 → 保守多裁）防止压到右侧页码。
+        local pg_text = string.format("%d/%d", page, total_pages)
+        local title_text = tostring(chapter_title or "")
+        local max_title_bytes = math.floor((W - 32) / 8) - #pg_text - 3
+        if #title_text > max_title_bytes then
+            title_text = title_text:sub(1, math.max(1, max_title_bytes))
+        end
+        wr.fb_text(16, H - MARGIN_BOTTOM + 20, title_text, 1, 0xFF)
+        wr.fb_text(W - 16 - #pg_text * 8, H - MARGIN_BOTTOM + 20, pg_text, 1, 0xFF)
         wr.fb_quant()
         wr.fb_refresh(0)
     end
