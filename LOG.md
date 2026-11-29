@@ -1,5 +1,30 @@
 # LOG — 动作日志（ub-mode）
 
+### 已下载章列表 4 动作行（继续阅读/整本下载）+ Menu=回列表（用户口径）
+
+用户要求：已下载书目进书后章列表只有导出/删除两个操作，增加【整本下载】【继续阅读】；
+该入口阅读时按 Menu 直接回该书章列表，而非正常阅读设置。
+[src/lua/lib/downloaded.lua](../src/lua/lib/downloaded.lua)：
+- 章列表动作行 4 项前置：**继续阅读 / 整本下载 / 导出整本 epub / 删除本书下载**；
+- 层 2 升级为**自循环**：整本下载后留在章列表看新章（chs 每轮重取），删除本书才
+  回书目层；
+- 离线阅读循环提取为 `DL._read_offline`（选章与「继续阅读」共用），加
+  `quickmenu_off=true` 透传；[src/lua/reader.lua](../src/lua/reader.lua) Menu 键在
+  quickmenu_off 时返回 exit（回列表）而非 quickmenu；
+- 「继续阅读」= Progress 定位上次章/页直跳（进度章未下载则如实提示两种情况）；
+  「整本下载」= `DL._download_full` 镜像 menu.lua 的 download_batch（count=math.huge
+  幂等续传/3s 限流/Back 取消/汇总同口径——menu 依赖 downloaded 不能反向调用，
+  **镜像实现需双处同步，变异 X32/X9 双杀钉住**）。
+
+**测试**（28 套全绿，含外部接手批的 takeover_fixes）：menu_ui 新增 17c（整本下载
+count=inf/from=1+汇总回执）与 17d（继续阅读直跳进度章/页+quickmenu_off+不触发下载）；
+16 加 quickmenu_off 断言；reader_layout §9 钉 Menu 语义开关（off=exit/默认=quickmenu）。
+变异 54 例全杀（dl 24：X31 resume 死/X32 全量封顶/X33 quickmenu 泄漏，M27 拆顶层/
+子菜单两移除环 + M30 app 卡子菜单；menu 30）。**变异基建教训**：多行 shell 模式串的
+缩进必须与目标文件逐字节对齐（三例 PATCH-NOT-FOUND 全是缩进/后续行差异）；接手审查
+批（takeover_fixes_test）抓到 pages.json 签名漏 font_path/margin_top——签名已含
+Fonts.path() 五元组，护栏即文档。
+
 ### CI 构建 + 发包清理 + K4 真机部署验收（2026-11-29）
 
 用户指令：push / 删除旧 Release / 推 CI 后构建 / K4 在线部署测试。

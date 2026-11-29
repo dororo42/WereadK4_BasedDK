@@ -14,6 +14,7 @@ local Log = require("log")
 local Epub = require("epub")
 local Download = require("download")
 local Fonts = require("fonts")
+local WeRead = require("protocol")       -- clip 用 utf8_substr
 local Progress = require("progress")
 local Reader = require("reader")
 
@@ -28,6 +29,16 @@ local ROWS = 12                     -- 12 行/屏（书目与章列表共用）
 local function ft_text(ft, x, y, s, fg)
     if ft then return wr.fb_text_ft(ft, x, y, s, fg) end
     return wr.fb_text(x, y, s, 2, fg)
+end
+
+-- 进度屏标题裁剪（UTF-8 安全，与 menu.lua 的 clip 同实现——menu 依赖本模块，
+-- 不能反向调用，此处镜像；改一处必须同步另一处）
+local function clip(s, n)
+    s = tostring(s or "")
+    if #s <= n then return s end
+    local head = WeRead.utf8_substr(s, n)
+    if #head < #s then head = head .. "…" end
+    return head
 end
 
 -- 列表屏通用循环：items 绘制+导航，Press 返回下标，Back 返回 nil。
@@ -227,6 +238,78 @@ function DL._export_book(book, chs, ft_main, ft_small)
     return path
 end
 
+-- 离线阅读循环（章列表选章与「继续阅读」共用）：next/prev 在已下载章内推进，
+-- 离章落盘进度 + 页数缓存。quickmenu_off = Menu 键直接退出回本列表（已下载
+-- 入口没有阅读设置弹层——用户口径 2026-11-29），在线口径的快捷菜单在 menu.read_book。
+function DL._read_offline(ft_main, ft_small, book, chs, pos, page)
+    while pos and chs[pos] do
+        local c = chs[pos]
+        Log.info(string.format("offline open: %s ch%d",
+            book.bookId, c.chapterIdx))
+        -- 全书页码口径：wordCount 取自 manifest（list_downloaded_chapters 不带）
+        local mf = Download.load_manifest(book.bookId)
+        local book_pos = Download.book_page_pos(book.bookId,
+            mf and mf.chapters or nil, c.chapterIdx)
+        local ret = Reader.open(c.text, c.title, page,
+            c.chapterUid and Download.asset_dir(book.bookId, c.chapterUid) or nil,
+            { book_before = book_pos.before, book_total = book_pos.total,
+              quickmenu_off = true })
+        if not ret then break end
+        Progress.set(book.bookId, c.chapterIdx, ret.page, c.title,
+            ret.total_pages)
+        Download.record_chapter_pages(book.bookId, c.chapterIdx,
+            ret.total_pages)
+        if ret.action == "next_chapter" then
+            if pos >= #chs then
+                toast(ft_main, ft_small, "已是最后一章（已下载范围）")
+                break
+            end
+            pos = pos + 1
+            page = 1
+        elseif ret.action == "prev_chapter" then
+            if pos <= 1 then
+                page = 1            -- 已是首章：停在首页
+            else
+                pos = pos - 1
+                page = -1           -- 负数 = 上一章末页（reader.lua 约定）
+            end
+        else
+            break                   -- exit（Back/Home/Menu）→ 回本列表
+        end
+    end
+end
+
+-- 整本下载（章列表动作行）：从第 1 章起全量，已 spool 的章跳过（幂等续传）。
+-- 进度屏/3s 限流/Back 取消/汇总与 menu.lua 的 download_batch 同口径——menu 依赖
+-- downloaded 不能反向调用，此处镜像实现（改一处必须同步另一处，变异双杀）。
+function DL._download_full(ft_main, ft_small, book_id)
+    local last_shown = 0
+    local dl, dlerr, stats = Download.book(book_id, math.huge, 1,
+        function(done, total, t)
+            -- 取消：网络往返之间是唯一的按键时机；input_poll(0) 不等待
+            local k = wr.input_poll(0, true)
+            if k == "Back" or k == "Home" then return false end
+            local now = wr.millis()
+            if last_shown == 0 or now - last_shown >= 3000 or done == total then
+                last_shown = now
+                Auth.clear_screen(string.format("下载 %d/%d: %s",
+                    done, total, clip(tostring(t or ""), 18)))
+            end
+        end)
+    local msg
+    if not dl then
+        msg = "下载失败: " .. clip(tostring(dlerr), 40)
+    elseif dlerr == "cancelled" then
+        msg = "已取消（已完成部分保留）"
+    else
+        msg = string.format("%s: 成功 %d 失败 %d / 共 %d 章",
+            stats.cancelled and "已取消" or "下载完成", stats.ok, stats.fail, stats.total)
+    end
+    Auth.clear_screen(msg)
+    local t0 = wr.millis()
+    while wr.millis() - t0 < 1500 do end
+end
+
 -- 入口：已下载书目 → 章 → 阅读。需 fb/input 已开（menu 级联共享）。
 -- 返回 nil（Back 层层退出）。
 function DL.browse()
@@ -306,13 +389,18 @@ function DL.browse()
             end
             all = Download.list_books()      -- 重扫（可能已空）
         else
-            -- 层 2：动作行（导出/删除）放最前——真机 72 章的书里，动作行沉底
-            -- 等于不存在（用户实证：只看到批量删除，找不到单独删除）。
-            local chs = Download.list_downloaded_chapters(book.bookId)
-            if #chs == 0 then
-                toast(ft_main, ft_small, "该书无已下载章节")
-            else
+            -- 层 2：章列表（自循环）。动作行 4 项前置（阅读优先）——真机教训：
+            -- 动作行沉底等于不存在。Menu 键在阅读中 = 回本列表（quickmenu_off，
+            -- 无阅读设置弹层——用户口径 2026-11-29）。整本下载后留在本列表看新章。
+            while true do
+                local chs = Download.list_downloaded_chapters(book.bookId)
+                if #chs == 0 then
+                    toast(ft_main, ft_small, "该书无已下载章节")
+                    break
+                end
                 local ch_entries = {
+                    { label = "─ 继续阅读", action = "resume" },
+                    { label = "─ 整本下载", action = "dl_full" },
                     { label = "─ 导出整本 epub", action = "export" },
                     { label = "─ 删除本书下载", action = "del_book" },
                 }
@@ -321,69 +409,52 @@ function DL.browse()
                 end
                 local sel_ch = list_loop(ft_main, ft_small, ch_entries,
                     book.title .. " · 已下载 " .. #chs .. " 章")
-                if sel_ch then
-                    local entry = ch_entries[sel_ch]
-                    if entry.action == "export" then
-                        local path = DL._export_book(book, chs, ft_main, ft_small)
-                        if path then
-                            toast(ft_main, ft_small, "已导出: " .. tostring(path):match("([^/]+)$"))
-                        elseif path == nil then
-                            -- err 由 _export_book 内部展示过
-                        end
-                    elseif entry.action == "del_book" then
-                        if confirm(ft_main, ft_small, "删除本书",
-                            "删除《" .. tostring(book.title) .. "》全部下载内容？") then
-                            Download.delete_book(book.bookId)
-                            toast(ft_main, ft_small, "已删除本书")
-                        end
-                        all = Download.list_books()   -- 重扫书目
-                    else
-                        -- 离线跨章续读：next/prev 在已下载章列表内推进，离章即落盘
-                        -- 进度（在线口径的跨章决策在 menu.read_book；本层下一章没下载
-                        -- 就如实说，绝不静默把用户踢回列表——真机实证的投诉）。
-                        local pos
+                if not sel_ch then break end        -- Back → 书目层
+                local entry = ch_entries[sel_ch]
+                if entry.action == "resume" then
+                    -- 继续阅读：直跳上次读到的章/页（进度章未下载则如实说明）
+                    local rec = Progress.get(book.bookId)
+                    local rpos
+                    if rec then
                         for i, c in ipairs(chs) do
-                            if c.chapterIdx == entry.chapter.chapterIdx then pos = i break end
+                            if c.chapterIdx == rec.chapter_idx then rpos = i break end
                         end
-                        local rec = Progress.get(book.bookId)
-                        local page = (rec and rec.chapter_idx == entry.chapter.chapterIdx
-                            and rec.page) or 1
-                        while pos and chs[pos] do
-                            local c = chs[pos]
-                            Log.info(string.format("offline open: %s ch%d",
-                                book.bookId, c.chapterIdx))
-                            -- 全书页码口径：wordCount 取自 manifest（list_downloaded_chapters
-                            -- 不带），离线/在线同一套 book_page_pos 计算
-                            local mf = Download.load_manifest(book.bookId)
-                            local book_pos = Download.book_page_pos(book.bookId,
-                                mf and mf.chapters or nil, c.chapterIdx)
-                            local ret = Reader.open(c.text, c.title, page,
-                                c.chapterUid and Download.asset_dir(book.bookId, c.chapterUid)
-                                    or nil,
-                                { book_before = book_pos.before, book_total = book_pos.total })
-                            if not ret then break end
-                            Progress.set(book.bookId, c.chapterIdx, ret.page, c.title,
-                                ret.total_pages)
-                            Download.record_chapter_pages(book.bookId, c.chapterIdx,
-                                ret.total_pages)
-                            if ret.action == "next_chapter" then
-                                if pos >= #chs then
-                                    toast(ft_main, ft_small, "已是最后一章（已下载范围）")
-                                    break
-                                end
-                                pos = pos + 1
-                                page = 1
-                            elseif ret.action == "prev_chapter" then
-                                if pos <= 1 then
-                                    page = 1            -- 已是首章：停在首页
-                                else
-                                    pos = pos - 1
-                                    page = -1           -- 负数 = 上一章末页（reader.lua 约定）
-                                end
-                            else
-                                break                   -- exit / quickmenu / toc → 回列表
-                            end
-                        end
+                    end
+                    if rpos then
+                        DL._read_offline(ft_main, ft_small, book, chs, rpos,
+                            (rec and rec.page) or 1)
+                    elseif rec then
+                        toast(ft_main, ft_small, "上次读到的章不在已下载范围")
+                    else
+                        toast(ft_main, ft_small, "暂无阅读进度（先选章阅读）")
+                    end
+                elseif entry.action == "dl_full" then
+                    DL._download_full(ft_main, ft_small, book.bookId)
+                    -- 不 break：留在章列表（下轮重取 chs，新下载的章立即可见）
+                elseif entry.action == "export" then
+                    local path = DL._export_book(book, chs, ft_main, ft_small)
+                    if path then
+                        toast(ft_main, ft_small, "已导出: " .. tostring(path):match("([^/]+)$"))
+                    end
+                elseif entry.action == "del_book" then
+                    if confirm(ft_main, ft_small, "删除本书",
+                        "删除《" .. tostring(book.title) .. "》全部下载内容？") then
+                        Download.delete_book(book.bookId)
+                        toast(ft_main, ft_small, "已删除本书")
+                        all = Download.list_books()   -- 重扫书目
+                        break                          -- 书已删 → 回书目层
+                    end
+                else
+                    -- 选定某章 → 离线阅读（跨章续读/进度恢复在 _read_offline 内）
+                    local pos
+                    for i, c in ipairs(chs) do
+                        if c.chapterIdx == entry.chapter.chapterIdx then pos = i break end
+                    end
+                    local rec = Progress.get(book.bookId)
+                    local page = (rec and rec.chapter_idx == entry.chapter.chapterIdx
+                        and rec.page) or 1
+                    if pos then
+                        DL._read_offline(ft_main, ft_small, book, chs, pos, page)
                     end
                 end
             end

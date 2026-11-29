@@ -388,7 +388,9 @@ function Reader.open(chapter_text, chapter_title, start_page, assets_dir, opts)
             action = "prev_chapter"
             break
         elseif key and Reader.KEY_QUICKMENU[key] then
-            action = "quickmenu"
+            -- 已下载入口（quickmenu_off）没有阅读设置弹层：Menu = 直接退出回
+            -- 该书章列表（调用方 downloaded.browse 的层 2）
+            action = opts.quickmenu_off and "exit" or "quickmenu"
             break
         elseif key and Reader.KEY_TOC[key] then
             action = "toc"

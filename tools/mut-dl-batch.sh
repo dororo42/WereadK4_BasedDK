@@ -127,7 +127,21 @@ end' \
     'cache.pages[tostring(chapter_idx)] = n' \
     'cache.pages[tostring(chapter_idx)] = n + 1'
   run_case X21_offline_opts_dropped lib/downloaded.lua ui \
-    '{ book_before = book_pos.before, book_total = book_pos.total })' \
+    '{ book_before = book_pos.before, book_total = book_pos.total,
+              quickmenu_off = true })' \
+    ' })'
+  # ---- 章列表 4 动作行 + Menu=回列表（用户口径 2026-11-29）----
+  run_case X31_resume_action_dead lib/downloaded.lua ui \
+    'if rpos then
+                        DL._read_offline(ft_main, ft_small, book, chs, rpos,
+                            (rec and rec.page) or 1)' \
+    'if rpos then
+                        if false then end'
+  run_case X32_dl_full_capped lib/downloaded.lua ui \
+    'Download.book(book_id, math.huge, 1,' \
+    'Download.book(book_id, 5, 1,'
+  run_case X33_quickmenu_leaks lib/downloaded.lua ui \
+    'quickmenu_off = true })' \
     ' })'
 
   # ---- lib/downloaded.lua：自愈触发 + 自愈内容 + 跨章续读 ----
@@ -148,9 +162,9 @@ end' \
     'if false then'
   run_case X9_progress_wrong_idx lib/downloaded.lua ui \
     'Progress.set(book.bookId, c.chapterIdx, ret.page, c.title,
-                                ret.total_pages)' \
+            ret.total_pages)' \
     'Progress.set(book.bookId, -1, ret.page, c.title,
-                                ret.total_pages)'
+            ret.total_pages)'
 fi
 
 cmp -s /tmp/mutdl.download.orig src/lua/download.lua \

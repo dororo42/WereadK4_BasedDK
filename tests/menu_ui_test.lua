@@ -832,7 +832,7 @@ reader_ret_seq = {                       -- 两次 open 都 next_chapter → 打
 }
 keys("Down", "Down", "Press",               -- 主菜单 → 已下载（第 3 项）
      "Down", "Down", "Press",                -- 书目：动作行 2 行在前，第 1 本书 = 第 3 行
-     "Down", "Down", "Press")                -- 章列表：动作行 2 行在前，第 10 章 = 第 3 行
+     "Down", "Down", "Down", "Down", "Press") -- 章列表：动作行 4 行在前，第 10 章 = 第 5 行
 ok, err = run_menu()
 check(ok, "跨章续读应跑通，实得 " .. tostring(err))
 local opens = {}
@@ -846,6 +846,9 @@ check(opens[2] and opens[2].title == "第12章" and opens[2].start == 1,
 check(reader_opts and reader_opts.book_total == 300,
     "离线续读也必须传全书页码口径给 reader，实得 "
     .. tostring(reader_opts and reader_opts.book_total))
+check(reader_opts and reader_opts.quickmenu_off == true,
+    "已下载入口阅读必须关快捷菜单（Menu=回本列表），实得 "
+    .. tostring(reader_opts and tostring(reader_opts.quickmenu_off)))
 local psets = {}
 for _, c in ipairs(calls) do if c.f == "progress_set" then psets[#psets + 1] = c end end
 check(#psets >= 2, "每次离章都要落盘进度，实得 " .. #psets .. " 次")
@@ -870,7 +873,7 @@ dl_chs = {
 reader_ret = { page = 2, total_pages = 9, action = "prev_chapter" }
 keys("Down", "Down", "Press",               -- 主菜单 → 已下载（第 3 项）
      "Down", "Down", "Press",                -- 书目：动作行 2 行在前，第 1 本书 = 第 3 行
-     "Down", "Down", "Down", "Press")        -- 章列表第 4 行 = 第 12 章
+     "Down", "Down", "Down", "Down", "Down", "Press") -- 章列表第 6 行 = 第 12 章
 ok, err = run_menu()
 check(ok, "prev 跨章回退应跑通，实得 " .. tostring(err))
 opens = {}
@@ -898,7 +901,7 @@ dl_chs = {
 }
 keys("Down", "Down", "Press",
      "Down", "Down", "Press",                -- 书目：动作行 2 行在前，进入第 1 本书
-     "Down", "Press",                        -- 章列表第 2 行 = 删除本书下载
+     "Down", "Down", "Down", "Press",        -- 章列表第 4 行 = 删除本书下载
      "Press")                                -- 确认屏中键
 ok, err = run_menu()
 check(ok, "删除本书应跑通，实得 " .. tostring(err))
@@ -936,6 +939,49 @@ check(txt:find("删除单本书 · 中键选择 Back 取消", 1, true) ~= nil,
     "选书列表必须可取消（Back），实得 " .. txt:sub(1, 200))
 check(txt:find("删除《乙书》全部下载内容", 1, true) ~= nil,
     "确认屏必须写明目标书名")
+
+-- 17c) 章列表「─ 整本下载」：全量 Download.book（幂等续传），汇总如实回报
+reset_state()
+dl_books = { { bookId = "B77", title = "B77真书名", chapters_total = 3,
+               chapters_down = 2, bytes = 0, last_download = 1 } }
+dl_chs = { { chapterIdx = 10, chapterUid = "u10", title = "第10章", text = "正文十" } }
+keys("Down", "Down", "Press",               -- 主菜单 → 已下载（第 3 项）
+     "Down", "Down", "Press",                -- 书目：动作行 2 行在前，第 1 本书 = 第 3 行
+     "Down", "Press",                        -- 章列表第 2 行 = 整本下载
+     "Back", "Back", "Back")                 -- 下载完回执 → 层2 → 层1 → 主菜单退出
+ok, err = run_menu()
+check(ok, "整本下载应跑通，实得 " .. tostring(err))
+local dlb = call_of("dl_book")
+check(dlb and dlb.count == math.huge and dlb.from == 1,
+    "整本下载必须全量（count=inf from=1），实得 "
+    .. tostring(dlb and (tostring(dlb.count) .. "/" .. tostring(dlb.from))))
+txt = all_text()
+check(txt:find("下载完成: 成功 3 失败 0 / 共 3 章", 1, true) ~= nil,
+    "下载汇总必须如实回报，实得 " .. txt:sub(-260))
+
+-- 17d) 章列表「─ 继续阅读」：直跳上次读到的章/页（无进度则如实提示）
+reset_state()
+reading_state()                             -- last_rec = ch10 p3
+dl_books = { { bookId = "B77", title = "B77真书名", chapters_total = 3,
+               chapters_down = 2, bytes = 2048, last_download = 1 } }
+dl_chs = {
+    { chapterIdx = 10, chapterUid = "u10", title = "第10章", text = "正文十" },
+    { chapterIdx = 12, chapterUid = "u12", title = "第12章", text = "正文十二" },
+}
+reader_ret = { page = 5, total_pages = 9, action = "exit" }
+keys("Down", "Down", "Press",               -- 主菜单 → 已下载
+     "Down", "Down", "Press",                -- 书目第 3 行 = 第 1 本书
+     "Press",                                -- 章列表第 1 行 = 继续阅读
+     "Back", "Back", "Back")                 -- 阅读退出 → 层2 → 层1 → 主菜单
+ok, err = run_menu()
+check(ok, "继续阅读应跑通，实得 " .. tostring(err))
+local ro_resume = call_of("reader_open")
+check(ro_resume and ro_resume.title == "第10章" and ro_resume.start == 3,
+    "继续阅读必须直跳进度章/页（第10章 p3），实得 "
+    .. tostring(ro_resume and (ro_resume.title .. "/" .. tostring(ro_resume.start))))
+check(reader_opts and reader_opts.quickmenu_off == true,
+    "继续阅读也必须关快捷菜单（Menu=回本列表）")
+check(count_of("dl_book") == 0, "继续阅读不得触发下载")
 
 -- 18) rt 离章上报懒抽 psvts：缓存命中的会话没有 psvts（真机 11-23/11-24 实证
 --     整场 NO-PSVTS、App 时长页不涨）。离章有余量时长时必须补抽，上报拿到的

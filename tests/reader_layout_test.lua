@@ -223,6 +223,17 @@ end
 check(pg_fb ~= nil and pg_fb.s == "1/5",
     "未传书级参数时必须回退章内页码（1/5），实得 " .. tostring(pg_fb and pg_fb.s))
 
+-- 9) Menu 键语义开关：quickmenu_off（已下载入口）→ Menu=exit 回列表；
+--    默认 → quickmenu（在线快捷菜单，menu.read_book 处理）
+keys = { "Menu" }
+local ret_off = Reader.open(TEXT, "标题", 1, nil, { quickmenu_off = true })
+check(ret_off.action == "exit",
+    "quickmenu_off 时 Menu 必须退出回列表，实得 " .. tostring(ret_off.action))
+keys = { "Menu" }
+local ret_qm = Reader.open(TEXT, "标题", 1)
+check(ret_qm.action == "quickmenu",
+    "默认 Menu 必须仍是快捷菜单，实得 " .. tostring(ret_qm.action))
+
 Config.PATH = path_saved
 os.remove(TMP)
 _G.wr = nil
