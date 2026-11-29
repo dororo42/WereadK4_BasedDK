@@ -1,5 +1,19 @@
 # LOG — 动作日志（ub-mode）
 
+### 状态核实 + 新提交 b5f09ba 真机部署验收（2026-11-29）
+
+用户要求「核实目前项目状态，继续完成，做好 handoff」。核实发现并行 agent 在我上一批 handoff（HEAD 6aa5703）之后推了新提交 **b5f09ba**（已下载章列表 4 动作行 + Menu=回列表，28 套全绿 + 变异 54 全杀），CI run 46207662077 已 success，但 AGENTS.md 指针仍停在 6aa5703、设备仍跑旧 5535dc0 Lua 包——即**新功能未上真机**。
+
+**动作**：
+1. 核实：HEAD/远端一致（ahead=0 behind=0）、Release 仍空（v0.3.0-beta 已删）、CI 最新 run 46207662077 success(b5f09ba)、本地 `lua5.1 tests/run.lua` 28 套全绿。
+2. 下载 CI run 46207662077 的 artifact（commit b5f09ba，34 文件），与已部署 5535dc0 比：`downloaded.lua` / `reader.lua` 两文件变化。
+3. K4 部署：设备休眠重试后唤醒 → 备份 `/mnt/us/weread/lua.pre-b5f-20261129-090543` → killall → scp 两文件 + MANIFEST → md5 与 CI 文件逐字节一致。
+4. 设备验收：`menu.lua --smoke` PIXEL-CHECK PASS / EXIT=0；设备端 Lua 断言（`_read_offline`/`_download_full` 存在、reader `quickmenu_off`、章列表四动作行文案）ALL PASS。
+5. 清理临时文件 + MANIFEST，经 setsid 重启 app（PID 9593，start.log 显示正常 start / volumd+cvm SIGSTOPped）；设备再次休眠后恢复，重启完成。
+6. `kual/bin/setsid` 残留已由并行 agent 清理（git status 仅 AGENTS.md 本地修改）。
+
+**边界**：退出弹窗用户终验仍沿袭（需真机点退出，非本批可自动化）；无 Release 状态未变（用户未要求发新版）。
+
 ### 已下载章列表 4 动作行（继续阅读/整本下载）+ Menu=回列表（用户口径）
 
 用户要求：已下载书目进书后章列表只有导出/删除两个操作，增加【整本下载】【继续阅读】；
