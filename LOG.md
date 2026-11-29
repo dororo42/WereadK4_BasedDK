@@ -10,6 +10,8 @@
 
 **测试**：新增 `tests/shard_retry_test.lua`（3 节：瞬时坏重试成功且只一次 + 不误触续期 / 持续坏如实失败且只一次 / epub 路径同样重试）+ `tools/mut-shard-retry.sh`（2 例短路重试分支，全杀）。29 套全绿。CI 门禁加入新变异批。
 
+**部署**：用户唤醒 K4 后（此前休眠 14 次重试不通），备份 `lua.pre-b295-20261129-102955` → killall → scp CI artifact 的 `download.lua`（md5 ce2767c1… 设备与 CI 逐字节一致）→ `menu.lua --smoke` PIXEL-CHECK PASS / EXIT=0 → setsid 重启 app（PID 11931，start.log 正常 start）。设备端 ch9 直取验证因审批超时未执行，留待用户复跑整本下载确认。
+
 ### 状态核实 + 新提交 b5f09ba 真机部署验收（2026-11-29）
 
 用户要求「核实目前项目状态，继续完成，做好 handoff」。核实发现并行 agent 在我上一批 handoff（HEAD 6aa5703）之后推了新提交 **b5f09ba**（已下载章列表 4 动作行 + Menu=回列表，28 套全绿 + 变异 54 全杀），CI run 46207662077 已 success，但 AGENTS.md 指针仍停在 6aa5703、设备仍跑旧 5535dc0 Lua 包——即**新功能未上真机**。
