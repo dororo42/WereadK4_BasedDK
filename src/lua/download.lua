@@ -140,9 +140,24 @@ function Download.fetch_chapter_text(book_id, chapter_uid, psvts)
         -- （真机"大范围乱码"根因）。t_1 可选，有则并入同一解码流。
         local ok1, t1 = pcall(fetch_shard, "/web/book/chapter/t_1")
         if not ok1 then t1 = nil end
-        local ok, decoded = pcall(Shard.decode_shards, t0, (t1 and t1 ~= "{}" and #t1 > 32) and t1 or nil)
+        local extra = (t1 and t1 ~= "{}" and #t1 > 32) and t1 or nil
+        local ok, decoded = pcall(Shard.decode_shards, t0, extra)
         if not ok then
-            return nil, "shard decode: " .. tostring(decoded)
+            -- 瞬时坏响应（真机 ch9：t_0/t_1 当下重探 md5 都 OK、decoded 76171 字节）：
+            -- 网络层截断/污染一次就让整章永久缺失，代价是"整本下载成功 10 失败 1"。
+            -- 只重试一次；这不是会话失效（其它章都成功），**不许触发续期**（扫码风控）。
+            local ok2, t0b, t1b = pcall(function()
+                local b = fetch_shard("/web/book/chapter/t_0")
+                local oke, e = pcall(fetch_shard, "/web/book/chapter/t_1")
+                return b, (oke and e and e ~= "{}" and #e > 32) and e or nil
+            end)
+            if ok2 and t0b then
+                local okd2, decoded2 = pcall(Shard.decode_shards, t0b, t1b)
+                if okd2 then ok, decoded = true, decoded2 end
+            end
+            if not ok then
+                return nil, "shard decode: " .. tostring(decoded)
+            end
         end
         if decoded == "" then
             return nil, "EMPTY-SHARD"
@@ -185,6 +200,19 @@ function Download.fetch_chapter_text(book_id, chapter_uid, psvts)
             end
         end
         local ok, decoded = pcall(Shard.decode_shards, unpack(raws))
+        if not ok then
+            -- 同 txt 路径：瞬时坏响应只重试一次，不触续期（见 grab_txt 注释）。
+            local ok2, retry = pcall(function()
+                local out = {}
+                for _, ep in ipairs({ "/web/book/chapter/e_0", "/web/book/chapter/e_1",
+                                     "/web/book/chapter/e_3" }) do
+                    local oke, rawx = pcall(fetch_shard, ep)
+                    if oke and rawx and rawx ~= "{}" and #rawx > 32 then out[#out + 1] = rawx end
+                end
+                return Shard.decode_shards(unpack(out))
+            end)
+            if ok2 then ok, decoded = true, retry end
+        end
         if not ok then
             return nil, "shard decode: " .. tostring(decoded)
         end

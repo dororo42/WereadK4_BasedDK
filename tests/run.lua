@@ -34,6 +34,7 @@ local suites = {
     "reader_layout_test",
     "menu_ui_test",
     "takeover_fixes_test",
+    "shard_retry_test",
 }
 
 local total = 0

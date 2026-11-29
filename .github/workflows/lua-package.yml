@@ -37,6 +37,7 @@ jobs:
           bash tools/mut-menu.sh
           bash tools/mut-dl-batch.sh
           bash tools/mut-takeover.sh
+          bash tools/mut-shard-retry.sh
           echo "CI-GATES-OK"
 
       - name: Assemble deployable Lua package
