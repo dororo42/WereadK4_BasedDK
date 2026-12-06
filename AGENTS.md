@@ -10,8 +10,8 @@
 
 ## Current Handoff
 
-- Latest: `handoffs/2026-11-20-211540-shelf-pagination-fonts-sync/HANDOFF.md`
-- Branch: main @ 353c56e
-- Status: 等待决策（真机按键复验 + 是否 push）；主机 19 套单测与 13 条变异已全绿
+- Latest: `handoffs/2026-12-06-plugin-v915-port-slow-refresh/HANDOFF.md`
+- Branch: main @ 59fc28e（本地领先 origin/main，push 待网络恢复）
+- Status: 代码/测试全绿（33 套）；五项回灌待部署（K4 SSH publickey denied）；刷新 slow 已实测 draw=1/5/9
 
 任何 agent 开始工作前，先读上面的 HANDOFF.md。这份指针由 orbital_handoff 维护，手工交接时请同步更新。
