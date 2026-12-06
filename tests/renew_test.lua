@@ -117,5 +117,66 @@ check(not Api.has_login(), "重复退出后仍是未登录")
 Api.AUTH_PATH = saved_auth_path
 os.execute("rm -rf '" .. TDIR .. "'")
 
+-- 12) 二次确认状态机（插件 7a99b73 语义）：一次 expired 只记疑点，不把 UI 翻成
+--     「扫码重新登录」；连续第二次才 latch。network 不计入认证失败并清零计数。
+--     手动检查（force）是用户显式动作，第一次就必须给确定结论。
+--     这里只测状态机，不触网（renew 的真实分支由真机 smoke 覆盖）。
+local function reset_strikes()
+    Auth.last_renew_result = nil
+    Auth.auth_strikes = 0
+end
+-- 状态行同时看登录态：logout 用例已把 fixture 移走，这里只需验状态标签，
+-- 不重复造凭据。
+local saved_has_login2 = Api.has_login
+Api.has_login = function() return true end
+reset_strikes()
+check(Auth.note_renew_result("expired", false) == nil,
+    "第一次 expired 不得 latch")
+check(Auth.auth_strikes == 1, "第一次 expired 应记 1 次疑点，实得 " .. tostring(Auth.auth_strikes))
+check(Auth.status() == "已登录", "单次疑点不应让主菜单显示登录失效，实得 " .. Auth.status())
+Auth.note_renew_result("expired", false)
+check(Auth.last_renew_result == "expired" and Auth.auth_strikes == 2,
+    "连续第二次 expired 必须 latch，实得 " .. tostring(Auth.last_renew_result))
+check(Auth.status() == "离线·登录失效", "确认后状态行必须提示登录失效")
+
+reset_strikes()
+Auth.note_renew_result("expired", false)
+Auth.note_renew_result("network", false)
+check(Auth.auth_strikes == 0, "network 不得计入认证失败，且应清零计数")
+check(Auth.last_renew_result == "network", "无网络应显示无网络而不是登录失效")
+Auth.note_renew_result("expired", false)
+check(Auth.last_renew_result == nil,
+    "网络失败后的下一次 expired 仍只是第一次疑点，不得直接 latch")
+Auth.note_renew_result("replaced", false)
+check(Auth.auth_strikes == 0 and Auth.last_renew_result == "replaced",
+    "续期成功必须清零疑点")
+
+reset_strikes()
+Auth.note_renew_result("expired", true)
+check(Auth.last_renew_result == "expired" and Auth.auth_strikes >= 2,
+    "手动检查（force）第一次 expired 就应给确定结论")
+
+reset_strikes()
+Auth.note_renew_result("expired", false)
+Auth.note_renew_result("expired", false)
+Auth.note_renew_result("network", false)
+check(Auth.last_renew_result == "expired",
+    "已确认的登录失效不应被一次网络失败抹掉（网络恢复后仍要提示重扫）")
+
+-- 13) 续期日志细节：没有区分「无 Set-Cookie」和「短 skey」时，真机只能看到
+--     expired 一个词，无法判断是服务端拒绝还是响应形状变了（插件 7a99b73 同因）。
+check(Auth.skey_detail({}, false) == "no set-cookie",
+    "无 Set-Cookie 必须能单独判出，实得 " .. tostring(Auth.skey_detail({}, false)))
+check(Auth.skey_detail({}, true) == "set-cookie without wr_skey",
+    "有 Set-Cookie 但无 wr_skey 必须能单独判出，实得 "
+        .. tostring(Auth.skey_detail({}, true)))
+check(Auth.skey_detail({ wr_skey = short_key }, true):find("short", 1, true) ~= nil,
+    "短 skey 必须标注长度不足，实得 " .. tostring(Auth.skey_detail({ wr_skey = short_key }, true)))
+check(Auth.skey_detail({ wr_skey = long_key }, true) == "wr_skey len=" .. MIN,
+    "可用 skey 只记长度，不泄露内容，实得 " .. tostring(Auth.skey_detail({ wr_skey = long_key }, true)))
+
+reset_strikes()
+Api.has_login = saved_has_login2
+
 print("renew_test: " .. fails .. " failure(s)")
 return fails

@@ -286,6 +286,15 @@ local function download_batch(book_id, count, from_pos)
     local msg
     if not dl then
         msg = "下载失败: " .. clip(tostring(dlerr), 40)
+    elseif stats and stats.fatal_code then
+        -- 按书致命码：不是「失败 1 章继续跑」，而是服务端拒绝这本书。把 code 与
+        -- 未处理章数说清楚，避免用户把它当成可重试的网络失败。
+        msg = string.format("服务端拒绝本书(code %s)，已停止：成功 %d 失败 %d 未处理 %d",
+            tostring(stats.fatal_code), stats.ok, stats.fail, stats.blocked)
+    elseif stats and stats.pacing_wait then
+        -- 限流冷却：这里只报剩余秒数并退出，绝不 sleep 等冷却（会卡死整屏）。
+        msg = string.format("请求被限流，已暂停：约 %d 秒后可重试（成功 %d 失败 %d 未处理 %d）",
+            math.floor(stats.pacing_wait), stats.ok, stats.fail, stats.blocked)
     elseif dlerr == "cancelled" then
         -- Download.book 中断返回：chapters 正常、各章 _err=cancelled
         msg = "已取消（已完成部分保留）"

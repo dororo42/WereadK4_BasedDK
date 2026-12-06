@@ -9,6 +9,7 @@
 local Cookie = require("cookie")
 local WeRead = require("protocol")
 local Json = require("json")
+local Pacing = require("pacing")
 
 local Api = {}
 
@@ -71,6 +72,28 @@ end
 
 ------------------------------------------------------------------ requests
 
+-- 唯一 transport 入口：所有 HTTP 都从这里走，才能让限流冷却按 scope 生效。
+-- 冷却期内**不发请求**，直接返回 nil, "pacing_wait:<秒>:<scope>"；调用方决定
+-- 提示/停手。no_pacing=true 供用户手动「检查连接」绕过冷却，但绕过本身不清除
+-- 冷却（一次成功探测不能证明风控窗口已过）。
+function Api.http_req(opts)
+    opts = opts or {}
+    if opts.no_pacing then
+        local pass = {}
+        for k, v in pairs(opts) do
+            if k ~= "no_pacing" then pass[k] = v end
+        end
+        return wr.http_req(pass)
+    end
+    local scope, wait, blocked_scope = Pacing.gate(opts.url)
+    if not scope then
+        return nil, Pacing.wait_error(wait, blocked_scope)
+    end
+    local body, status, resp_headers = wr.http_req(opts)
+    Pacing.note(opts.url, status, body)
+    return body, status, resp_headers
+end
+
 -- Api.request{ url=, method=, headers=, body=, skip_cookie=, timeout= }
 --   -> data(json), status, resp_headers | nil, err, status
 function Api.request(opts)
@@ -84,7 +107,7 @@ function Api.request(opts)
         if ch ~= "" then headers["Cookie"] = ch end
     end
 
-    local body, status, resp_headers = wr.http_req({
+    local body, status, resp_headers = Api.http_req({
         url = opts.url,
         method = method,
         headers = headers,

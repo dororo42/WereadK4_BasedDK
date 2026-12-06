@@ -111,4 +111,31 @@ check(p and p.chapter_offset == 1000 and p.percent == 75,
         .. (p and string.format("offset=%s percent=%s",
             tostring(p.chapter_offset), tostring(p.percent)) or "nil"))
 
+-- 12) 前缀和缓存：每次 tick 都线性扫全书会让上报把翻页拖慢（插件 307a7c0
+--     上游实测 2290ms→120ms）。缓存按目录表身份失效；同表重复调用结果必须一致。
+local cache_cat = catalog(
+    { chapterIdx = 1, wordCount = 700 },
+    { chapterIdx = 2, wordCount = 1300 },
+    { chapterIdx = 3, wordCount = 500 })
+local q1 = Report.position_of(cache_cat, 2, 2, 10)
+check(Report._word_cache and Report._word_cache[cache_cat] ~= nil,
+      "首次换算后应建立该目录的前缀和缓存")
+local entry = Report._word_cache[cache_cat]
+check(entry.total == 2500 and entry.before[2] == 700 and entry.before[3] == 2000,
+      "缓存的前缀和/总字数必须正确")
+local q2 = Report.position_of(cache_cat, 2, 2, 10)
+check(q1.chapter_offset == q2.chapter_offset and q1.percent == q2.percent,
+      "命中缓存与首次计算必须逐字段一致")
+check(Report._word_cache[cache_cat] == entry, "同一目录不应重复构建缓存")
+
+-- 换一张目录表（例如重新拉取目录）必须重新计算，不得沿用旧表缓存
+local cache_cat2 = catalog(
+    { chapterIdx = 1, wordCount = 1000 },
+    { chapterIdx = 2, wordCount = 1000 },
+    { chapterIdx = 3, wordCount = 1000 })
+local q3 = Report.position_of(cache_cat2, 2, 2, 10)
+check(q3.percent == 37, "新目录表应按新字数计算（(1000+100)/3000=37%），实得 "
+    .. tostring(q3.percent))
+check(Report._word_cache[cache_cat2] ~= entry, "新目录表必须有自己的缓存项")
+
 return fails

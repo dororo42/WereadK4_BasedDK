@@ -14,6 +14,7 @@ local Cookie = require("cookie")
 local Json = require("json")
 local Api = require("api")
 local Fonts = require("fonts")
+local Log = require("log")
 
 local Auth = {}
 
@@ -134,7 +135,7 @@ end
 
 -- 预热：GET skills 页（text/html），jar 收集 Set-Cookie（插件 B5）
 local function preheat(jar)
-    local body, status, resp_headers = wr.http_req({
+    local body, status, resp_headers = Api.http_req({
         url = Api.SKILLS_PAGE_URL,
         headers = {
             ["User-Agent"] = WeRead.USER_AGENT,
@@ -255,10 +256,11 @@ function Auth.login(display_cb, progress_cb)
             progress_cb("扫码成功，获取账号信息…")
             local account, cerr = Auth._complete(vid, token, jar, cred.refresh)
             if account then
-                -- 新凭据落地 → 旧的失效/无网结论作废。不复位的话 Auth.status()
-                -- 一直停在「离线·登录失效」，设置同位入口扫码重登后仍显示
-                -- 「扫码重新登录」回不去退出（真机 11-28 复盘）。
+                -- 新凭据落地 → 旧的失效/无网结论与疑点全部作废。不复位的话
+                -- Auth.status() 一直停在「离线·登录失效」，设置同位入口扫码重登后
+                -- 仍显示「扫码重新登录」回不去退出（真机 11-28 复盘）。
                 Auth.last_renew_result = nil
+                Auth.auth_strikes = 0
                 return account
             end
             if cerr == "no_apikey" then
@@ -373,6 +375,48 @@ local last_renew_attempt = 0
 -- "replaced"/"stale"=在线 "expired"=登录失效 "network"=无网络 nil=未检测。
 Auth.last_renew_result = nil
 
+-- 连续认证失败计数（插件 7a99b73 的两次确认语义）。一次 -2012/续期 expired
+-- 只记疑点：弱网或服务端抖动时单次结论不足以让用户重扫二维码（风控风险）。
+-- network 不计入并清零；成功/非认证失败同样清零。手动检查(force)不走二次确认。
+Auth.auth_strikes = 0
+
+function Auth.note_renew_result(result, force)
+    if result == "network" then
+        Auth.auth_strikes = 0
+        -- 已确认的登录失效不因一次网络失败被抹掉：网络恢复后仍应提示重扫。
+        if Auth.last_renew_result ~= "expired" then
+            Auth.last_renew_result = "network"
+        end
+    elseif result == "replaced" or result == "stale" then
+        Auth.auth_strikes = 0
+        Auth.last_renew_result = result
+    elseif result == "expired" then
+        Auth.auth_strikes = Auth.auth_strikes + 1
+        -- 用户显式「检查连接」：第一次就给确定结论，不再等第二次。
+        if force then Auth.auth_strikes = math.max(2, Auth.auth_strikes) end
+        if Auth.auth_strikes >= 2 then
+            Auth.last_renew_result = "expired"
+        elseif Auth.last_renew_result ~= "expired" then
+            Auth.last_renew_result = nil
+        end
+    end
+    return Auth.last_renew_result
+end
+
+-- 续期响应形状（只记长度/有无，不落 key 内容）：真机只看到 expired 时，
+-- 无法区分「服务端拒绝」「根本没有 Set-Cookie」「给了短 skey」。
+function Auth.skey_detail(fresh, had_set_cookie)
+    if not had_set_cookie then return "no set-cookie" end
+    local key = fresh and fresh.wr_skey
+    if type(key) ~= "string" or key == "" then
+        return "set-cookie without wr_skey"
+    end
+    if #key < Auth.RENEW_MIN_SKEY_LEN then
+        return string.format("wr_skey short (%d<%d)", #key, Auth.RENEW_MIN_SKEY_LEN)
+    end
+    return "wr_skey len=" .. tostring(#key)
+end
+
 -- 主菜单状态行（不触网）：登录态 + 最近续期结论 → 展示标签。
 function Auth.status()
     if not Api.has_login() then return "未登录" end
@@ -393,6 +437,7 @@ function Auth.logout()
     os.execute("mv '" .. Api.AUTH_PATH .. "' '" .. Api.AUTH_PATH
         .. ".bak-logout-" .. tostring(os.time()) .. "' 2>/dev/null")
     Auth.last_renew_result = nil
+    Auth.auth_strikes = 0
     return not Api.has_login(), Api.AUTH_PATH
 end
 
@@ -403,22 +448,23 @@ function Auth.renew(force)
     if not force and now - last_renew_attempt < Auth.RENEW_COOLDOWN_S then
         return "cooling"
     end
-    local prior_result = Auth.last_renew_result
-    Auth.last_renew_result = nil        -- 发起真探测：清掉旧结论，失败路径不再残留"在线"
     last_renew_attempt = now
 
     local auth = Api.load_auth()
     local jar = Cookie.sanitize(auth.cookies)
     if type(jar.wr_rt) ~= "string" or jar.wr_rt == "" then
-        -- 没发网络请求、没拿到新结论：不能把既有 expired 抹成 nil（否则菜单把
-        -- 「扫码重新登录」翻回「退出账号」，而提示屏还让用户去重扫——自相矛盾）。
-        Auth.last_renew_result = prior_result
+        -- 没发网络请求、没拿到新结论：不改结论/疑点计数（老 auth.json 没存
+        -- refreshToken 时重复提示也没用，但不该把已验证的 expired 抹掉）。
+        Log.info("renew: no-refresh (wr_rt missing) strikes=" .. tostring(Auth.auth_strikes))
         return "no-refresh"                    -- 老 auth.json 没存 refreshToken
     end
 
-    local body, status, resp_headers = wr.http_req({
+    -- 用户手动「检查连接」时必须立即给出结论 → 绕过限流冷却；后台被动续期
+    -- 则遵守冷却（冷却期一次本地跳过按 network 处理，不计认证失败）。
+    local body, status, resp_headers = Api.http_req({
         url = "https://weread.qq.com/web/login/renewal",
         method = "POST",
+        no_pacing = force == true,
         headers = {
             ["User-Agent"] = WeRead.USER_AGENT,
             ["Accept"] = "application/json, text/plain, */*",
@@ -437,8 +483,9 @@ function Auth.renew(force)
         data = Json.decode(body)
     end
     local sc = resp_headers and resp_headers["set-cookie"]
+    local had_sc = type(sc) == "string" and sc ~= ""
     local fresh = {}
-    if sc and sc ~= "" then
+    if had_sc then
         for line in sc:gmatch("[^\n]+") do
             fresh = Cookie.merge_set_cookie(fresh, line)
         end
@@ -450,7 +497,15 @@ function Auth.renew(force)
         succ = data ~= nil and WeRead.is_success_response(data) or false,
         new_skey = fresh.wr_skey,
     })
-    if result ~= "cooling" then Auth.last_renew_result = result end
+    if result ~= "cooling" then
+        Auth.note_renew_result(result, force)
+    end
+    local detail = Auth.skey_detail(fresh, had_sc)
+    local errtext = reached and (data and tostring(data.errCode or data.errMsg) or "no-json")
+        or tostring(status)
+    Log.info(string.format("renew: %s force=%s strikes=%d http=%s %s err=%s",
+        tostring(result), tostring(force == true), Auth.auth_strikes,
+        tostring(status), detail, tostring(errtext)))
 
     if result == "replaced" or result == "stale" then
         -- 只增量收紧：新 key 覆盖同名项，其余保留；sanitize 兜住条目名。
@@ -463,8 +518,7 @@ function Auth.renew(force)
         Api.save_auth(auth)
     end
     -- network / expired：什么都没改，磁盘上的凭据原样保留。
-    return result, reached and (data and tostring(data.errCode or data.errMsg) or "no-json")
-        or tostring(status)
+    return result, errtext, detail
 end
 
 return Auth

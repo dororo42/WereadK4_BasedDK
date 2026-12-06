@@ -59,6 +59,21 @@ check(nt == nil, "ensure_chapter unknown chapter returns nil")
 check(type(nerr) == "string" and nerr:find("not in catalog", 1, true) ~= nil,
       "ensure_chapter unknown chapter errors before any network call, got " .. tostring(nerr))
 
+-- chapter_pos 索引缓存：同一目录重复查询不再线性扫（report 每次 tick 都会查）。
+-- 缓存必须与原语义一致：重复 chapterIdx 取第一次出现，非数字/缺失仍回 nil。
+local dup = {
+    { chapterUid = "a", chapterIdx = 5 },
+    { chapterUid = "b", chapterIdx = 5 },
+    { chapterUid = "c", chapterIdx = 7 },
+}
+check(Download.chapter_pos(dup, 5) == 1, "重复 chapterIdx 必须取第一次出现")
+check(Download.chapter_pos(dup, 5) == 1, "缓存后重复查询结果不变")
+check(Download.chapter_pos(dup, 7) == 3, "缓存后其它章仍正确")
+check(Download._pos_cache and Download._pos_cache[chapters] ~= nil,
+      "同一目录第二次查询应命中索引缓存")
+local dup_pos = Download.chapter_pos(dup, "7")
+check(dup_pos == 3, "数字字符串仍按数字查，实得 " .. tostring(dup_pos))
+
 os.execute("rm -rf '" .. dir .. "'")
 print(string.format("download_pure_test: %d failure(s)", fails))
 return fails

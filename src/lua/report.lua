@@ -23,6 +23,7 @@ local Auth = require("auth")
 local Download = require("download")
 local WeRead = require("protocol")
 local Json = require("json")
+local ErrorCodes = require("error_codes")
 
 local Report = {}
 
@@ -42,6 +43,24 @@ local function word_count(ch)
     return math.max(0, math.floor(tonumber(ch and ch.wordCount) or 0))
 end
 
+-- 全书前缀和缓存（插件 307a7c0 的 catalog 复用语义）。上报发生在翻页/离章路径上，
+-- 每次 tick 线性扫数百章是纯浪费；目录表拉取后只读，按表身份做弱键缓存即可。
+-- 目录重新拉取会得到新表 → 自然失效（不使用内容哈希，避免把热路径变重）。
+local word_cache = setmetatable({}, { __mode = "k" })
+Report._word_cache = word_cache
+local function catalog_words(chapters)
+    local entry = word_cache[chapters]
+    if entry and entry.n == #chapters then return entry end
+    local before, total = {}, 0
+    for i, ch in ipairs(chapters) do
+        before[i] = total
+        total = total + word_count(ch)
+    end
+    entry = { n = #chapters, before = before, total = total }
+    word_cache[chapters] = entry
+    return entry
+end
+
 -- 本地页码 → 服务端进度语义（纯函数，主机单测直接打它）。
 -- chapters 来自 Download.fetch_catalog（chapterIdx/chapterUid/wordCount）。
 -- 返回 { chapter_uid, chapter_idx, chapter_offset, percent } | nil, err。
@@ -54,12 +73,8 @@ function Report.position_of(chapters, chapter_idx, page, total_pages)
     local pos = Download.chapter_pos(chapters, chapter_idx)
     if not pos then return nil, "chapter_not_in_catalog" end
 
-    local total_words, before = 0, 0
-    for i, ch in ipairs(chapters) do
-        local w = word_count(ch)
-        total_words = total_words + w
-        if i < pos then before = before + w end
-    end
+    local cat = catalog_words(chapters)
+    local total_words, before = cat.total, cat.before[pos] or 0
     if total_words / #chapters < Report.MIN_AVG_WORDS then
         return nil, "catalog_words_unusable"
     end
@@ -119,15 +134,13 @@ local function post_read(opts, payload)
 end
 
 local function err_code(data)
-    if type(data) ~= "table" then return nil end
-    local code = data.errCode or data.errcode
-    return code ~= nil and tostring(code) or nil
+    return ErrorCodes.extract(data)
 end
 
 -- 服务端会话失效时对 /web/book/read 回 HTTP 200 + 这两个 errCode（插件同判据
 -- read_report.lua:173-180）。只有这一类值得自愈：参数被拒（其它 errCode）续期也没用，
 -- 连不上（data==nil）则凭据未知，不许据此猜会话已死。
-local AUTH_ERRCODES = { ["-2012"] = true, ["-2013"] = true }
+local AUTH_ERRCODES = ErrorCodes.AUTH_CODES
 
 -- opts = { book_id, chapters, chapter_idx, page, total_pages, psvts,
 --          pclts, token, elapsed_seconds, summary, position }
@@ -151,6 +164,10 @@ function Report.send(opts)
 
     local data, status = post_read(opts, read_payload(opts, p, rt))
     local code = err_code(data)
+    if code and ErrorCodes.is_fatal(code) then
+        -- 这本书被服务端拒绝：续期/重试都无济于事，且不属于会话问题。
+        return nil, "FATAL-BOOK code=" .. tostring(code)
+    end
     if code and AUTH_ERRCODES[code] then
         -- 本仓阅读侧不做心跳（见文件头），一章读完再报时 wr_skey 常常已经过龄，
         -- 所以 -2012 是常态路径而不是异常。续一次、试一次：走 Auth.renew 的非 force

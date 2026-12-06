@@ -171,6 +171,22 @@ function Reader.clock_remainder_s(clk)
     return math.floor(clk.acc_ms / 1000)
 end
 
+-- 刷新档位（纯函数，主机可测）：首绘 + 每 N 次重绘用 slow（fx=3，闪一下清残影），
+-- 其余 partial（fx=0，不闪）。残影是累积性的：连续 partial 后大面积白区会留灰，
+-- 必须周期性 slow 收尾（docs/duokan-k4-driver-architecture.md §2.1，K4 双机实证）。
+-- 首绘也用 slow：开书/开章是整屏换内容，先清底再让 partial 逐页累积。
+-- 之前翻页永远只有 fb_refresh(0)，整段阅读零次 slow——这正是"白区积累变灰"的成因。
+Reader.FX_PARTIAL, Reader.FX_SLOW = 0, 3   -- 取值同 src/device/fb.h WR_FX_*
+Reader.SLOW_REFRESH_EVERY = 4              -- 每 4 次绘制（含首绘）一次 slow
+function Reader.refresh_fx(draw_no, every)
+    local n = math.floor(tonumber(every) or Reader.SLOW_REFRESH_EVERY)
+    if n < 1 then n = Reader.SLOW_REFRESH_EVERY end
+    local seq = math.floor(tonumber(draw_no) or 1)
+    if seq < 1 then seq = 1 end
+    if (seq - 1) % n == 0 then return Reader.FX_SLOW end
+    return Reader.FX_PARTIAL
+end
+
 -- 章节 → 屏幕行数组（段落间空行；assets_dir 非空时解析 IMG 标记为图片块）。
 -- 行元素 = 字符串 | 图片块表 { img_w, img_h, img_gray, slot, total, top_pad }：
 -- 图片块占 total 个行槽（含顶部对齐余量），分页切片天然把整块切进同一页——
@@ -308,7 +324,9 @@ function Reader.open(chapter_text, chapter_title, start_page, assets_dir, opts)
         page = math.min(page, total_pages)
     end
 
+    local draw_no = 0
     local function draw()
+        draw_no = draw_no + 1
         wr.fb_fill(0, 0, W, H, 0x00)
         local first = (page - 1) * rows_per_page
         local y = margin_top()
@@ -342,7 +360,12 @@ function Reader.open(chapter_text, chapter_title, start_page, assets_dir, opts)
         wr.fb_text(16, H - MARGIN_BOTTOM + 20, title_text, 1, 0xFF)
         wr.fb_text(W - 16 - #pg_text * 8, H - MARGIN_BOTTOM + 20, pg_text, 1, 0xFF)
         wr.fb_quant()
-        wr.fb_refresh(0)
+        local fx = Reader.refresh_fx(draw_no, Reader.SLOW_REFRESH_EVERY)
+        wr.fb_refresh(fx)
+        if fx == Reader.FX_SLOW then
+            -- 低频（每 N 次绘制一行）：真机 app.log 用来看 slow 收尾是否按节奏发生。
+            Log.info(string.format("refresh slow: draw=%d page=%d/%d", draw_no, page, total_pages))
+        end
     end
 
     -- 时长排水：翻页渲染完成（页面已可见）后发已满 30s 的整块；失败即弃

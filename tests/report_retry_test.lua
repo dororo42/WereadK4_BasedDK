@@ -95,6 +95,15 @@ check(s.res == nil and s.posts == 1 and s.renews == 0,
     "网络失败不得被当成会话过期",
     string.format("posts=%d renews=%d", s.posts, s.renews))
 
+-- 7b) 按书致命码（-2003/-2008/-2030/-2040）：不续期、不重试，错误里带码。
+--     这类是「这本书被服务端拒绝」，会话是好的——续期只会白烧一次二维码风控面。
+s = scenario({ { { errCode = -2003 }, 200 } }, "replaced")
+check(s.res == nil and s.posts == 1 and s.renews == 0,
+    "致命码不得续期/重试", string.format("posts=%d renews=%d", s.posts, s.renews))
+check(s.err and s.err:find("FATAL-BOOK", 1, true) ~= nil
+      and s.err:find("-2003", 1, true) ~= nil,
+    "致命码错误串应可定位", s.err)
+
 -- 8) 没有 psvts 时依旧一票否决（派生写要参数齐全，续期逻辑不得绕过它）
 do
     local posts = 0

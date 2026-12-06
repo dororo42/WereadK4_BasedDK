@@ -13,6 +13,8 @@ local Shard = require("shard")
 local Json = require("json")
 local Cookie = require("cookie")
 local Log = require("log")
+local ErrorCodes = require("error_codes")
+local Pacing = require("pacing")
 
 local Download = {}
 
@@ -60,7 +62,7 @@ end
 
 function Download.fetch_psvts(book_id)
     local auth = Api.load_auth()
-    local html, status = wr.http_req({
+    local html, status = Api.http_req({
         url = WeRead.reader_url(book_id),
         headers = {
             -- UA 必须与正文 POST 同源：此前这里不带 UA，落到 net.c 的默认值
@@ -101,7 +103,7 @@ function Download.fetch_chapter_text(book_id, chapter_uid, psvts)
     local HtmlText = require("html_text")
 
     local function fetch_shard(endpoint)
-        local body, status = wr.http_req({
+        local body, status = Api.http_req({
             url = "https://weread.qq.com" .. endpoint,
             method = "POST",
             headers = {
@@ -130,7 +132,10 @@ function Download.fetch_chapter_text(book_id, chapter_uid, psvts)
         end
         if t0:sub(1, 1) == "{" and t0:find('"bookId"', 1, true) then
             local j = Json.decode(t0)
-            return nil, "t_0 json: errCode=" .. tostring(j and j.errCode)
+            -- errCode（本仓既有）/ error_code（插件 v9.13+ token）都归一成同一个
+            -- 错误串，供批量按书终止判定。
+            local code = ErrorCodes.extract(j)
+            return nil, "t_0 json: errCode=" .. tostring(code or "nil")
         end
         if t0 == "" then
             return nil, "EMPTY-SHARD"
@@ -267,13 +272,25 @@ end
 
 -- 目录数组下标（进度存的是服务端 chapterIdx，预取要按数组连续取 N 章）。
 -- fetch_catalog 已按 chapterIdx 升序排序，但服务端值不保证从 1 连续，故两者不能混用。
+--
+-- 每次上报/tick 都会查一次；目录动辄数百章，线性扫会把 CPU 花在同一个表上。
+-- 按目录表身份缓存 idx→pos（弱键：目录对象被替换后自动失效）；同一 chapterIdx
+-- 重复时仍取第一次出现（与旧实现一致）。目录表在该仓是拉取后只读的约定。
+local pos_cache = setmetatable({}, { __mode = "k" })
+Download._pos_cache = pos_cache
 function Download.chapter_pos(chapters, chapter_idx)
     local want = tonumber(chapter_idx)
     if type(chapters) ~= "table" or not want then return nil end
-    for i, ch in ipairs(chapters) do
-        if ch.chapterIdx == want then return i end
+    local entry = pos_cache[chapters]
+    if not entry or entry.n ~= #chapters then
+        entry = { n = #chapters, pos = {} }
+        for i, ch in ipairs(chapters) do
+            local idx = ch.chapterIdx
+            if entry.pos[idx] == nil then entry.pos[idx] = i end
+        end
+        pos_cache[chapters] = entry
     end
-    return nil
+    return entry.pos[want]
 end
 
 function Download.find_chapter(chapters, chapter_idx)
@@ -538,7 +555,7 @@ end
 function Download.fetch_tar_map(book_id)
     local cached = tar_map_cache[tostring(book_id)]
     if cached then return cached end
-    local body = wr.http_req({
+    local body = Api.http_req({
         url = "https://weread.qq.com/web/book/chapterInfos",
         method = "POST",
         headers = {
@@ -607,7 +624,7 @@ local function http_get_follow(url, referer, timeout)
     local body, status
     for _ = 1, 3 do
         local headers
-        body, status, headers = wr.http_req({
+        body, status, headers = Api.http_req({
             url = url,
             method = "GET",
             headers = {
@@ -910,7 +927,8 @@ function Download.book(book_id, max_chapters, start_pos, on_progress)
     local from = math.min(math.max(tonumber(start_pos) or 1, 1), #chapters)
     local last = math.min(from + math.max(tonumber(max_chapters) or 1, 1) - 1, #chapters)
     local sess = Download.new_session()
-    local stats = { total = last - from + 1, done = 0, ok = 0, fail = 0, cancelled = false }
+    local stats = { total = last - from + 1, done = 0, ok = 0, fail = 0,
+        cancelled = false, fatal_code = nil, blocked = 0 }
     for i = from, last do
         local ch = chapters[i]
         if Download.is_spooled(book_id, ch.chapterIdx) then
@@ -919,6 +937,17 @@ function Download.book(book_id, max_chapters, start_pos, on_progress)
             -- 重下全本正是补图的机会——否则老书永远没图。
             backfill_assets(book_id, ch, Download.read_chapter(book_id, ch.chapterIdx))
         else
+            -- 冷却中不再逐章撞墙：批量下载在第一个要触网的章前停手，把剩余
+            -- 秒数交给菜单提示。绝不 sleep——单进程同步 UI 一睡就是整屏卡死。
+            local wait, wscope = Pacing.max_remaining({ "gateway", "content" })
+            if wait > 0 then
+                stats.pacing_wait = wait
+                stats.pacing_scope = wscope
+                stats.blocked = last - i + 1
+                Log.info(string.format("download %s paused: %s cooldown %ds at ch%d (blocked=%d)",
+                    tostring(book_id), tostring(wscope), wait, ch.chapterIdx, stats.blocked))
+                break
+            end
             local text, terr = Download.ensure_chapter(book_id, chapters, ch.chapterIdx, sess)
             ch._err = text and nil or terr
         end
@@ -930,6 +959,16 @@ function Download.book(book_id, max_chapters, start_pos, on_progress)
                 stats.cancelled = true
                 break
             end
+        end
+        -- 按书致命码（插件 f1d41b6）：后续章一次都不再取。普通单章失败仍继续
+        -- （网络/单章数据问题不该毁掉整批）；只有服务端明确拒绝这本书才停止。
+        local fatal = ch._err and ErrorCodes.fatal_code(ch._err) or nil
+        if fatal then
+            stats.fatal_code = fatal
+            stats.blocked = last - i
+            Log.info(string.format("download %s stopped: fatal code=%s at ch%d (blocked=%d)",
+                tostring(book_id), fatal, ch.chapterIdx, stats.blocked))
+            break
         end
     end
     return chapters, nil, stats

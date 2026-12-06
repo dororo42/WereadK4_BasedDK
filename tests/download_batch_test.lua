@@ -24,6 +24,7 @@ local saved = { download = package.loaded.download, api = package.loaded.api }
 package.loaded.download, package.loaded.api = nil, nil
 
 local Download = require("download")
+local Pacing = require("pacing")
 local saved_field = {}
 for _, k in ipairs({ "fetch_catalog", "is_spooled", "ensure_chapter", "save_chapter" }) do
     saved_field[k] = Download[k]
@@ -34,16 +35,18 @@ for i = 1, 5 do
     CAT[i] = { chapterUid = "u" .. i, chapterIdx = 10 + i, title = "第" .. i .. "章", wordCount = 100 }
 end
 
-local fetched, spooled, fail_at
+local fetched, spooled, fail_at, fail_msg
 local function reset()
     fetched = {}
     spooled = {}
     fail_at = nil
+    fail_msg = nil
+    for _, ch in ipairs(CAT) do ch._err = nil end
     Download.fetch_catalog = function() return CAT end
     Download.is_spooled = function(_b, idx) return spooled[idx] == true end
     Download.ensure_chapter = function(_b, _chs, idx)
         fetched[#fetched + 1] = idx
-        if fail_at == idx then return nil, "boom-" .. idx end
+        if fail_at == idx then return nil, fail_msg or ("boom-" .. idx) end
         return "正文-" .. idx
     end
 end
@@ -69,6 +72,55 @@ check(st.ok == 4 and st.fail == 1 and st.done == 5,
         st.ok, st.fail, st.done))
 check(CAT[3]._err ~= nil and CAT[5]._err == nil,
     "_err 应写在失败那章（供 reader 缺章提示）")
+
+-- 2b) 按书致命码：立即终止整批，后续章一次都不再取（插件 f1d41b6 语义）。
+--     统计里必须带 fatal_code/blocked，菜单靠它出「服务端拒绝本书」而不是
+--     普通「成功 x 失败 y」——否则用户会以为后面还能重试。
+reset()
+fail_at = CAT[2].chapterIdx
+fail_msg = "t_0 json: errCode=-2003"
+_, _, st = Download.book("b1", 5, 1, nil)
+check(st.done == 2 and st.fail == 1 and st.fatal_code == "-2003",
+    "第 2 章 -2003 应终止并带 fatal_code，实得 done=" .. tostring(st.done)
+        .. " fail=" .. tostring(st.fail) .. " code=" .. tostring(st.fatal_code))
+check(st.blocked == 3, "第 2 章终止后应剩 3 章未处理，实得 " .. tostring(st.blocked))
+check(#fetched == 2, "致命码后不得再取第 3 章，实得取了 " .. #fetched .. " 次")
+check(CAT[3]._err == nil, "未处理的章不应被伪装成失败")
+
+-- 2c) error_code= 形态同样识别（插件 content.lua 拼的 token）
+reset()
+fail_at = CAT[1].chapterIdx
+fail_msg = "chapter t_0 failed, error_code=-2040"
+_, _, st = Download.book("b1", 5, 1, nil)
+check(st.fatal_code == "-2040" and st.done == 1 and #fetched == 1,
+    "error_code= 形态也应终止，实得 code=" .. tostring(st.fatal_code)
+        .. " done=" .. tostring(st.done))
+
+-- 2d) 会话码 -2012 不是按书致命：批量仍应继续跑完（会话由 Auth 二次确认处理）
+reset()
+fail_at = CAT[2].chapterIdx
+fail_msg = "t_0 json: errCode=-2012"
+_, _, st = Download.book("b1", 5, 1, nil)
+check(st.fatal_code == nil and st.done == 5 and #fetched == 5,
+    "-2012 不得终止批量，实得 code=" .. tostring(st.fatal_code)
+        .. " done=" .. tostring(st.done) .. " fetched=" .. #fetched)
+
+-- 2e) 请求冷却中：批量在下一章前停手，返回 pacing_wait，不触网也不 sleep。
+--     调用方（菜单）只提示剩余秒数，用户稍后重跑；冷却期内继续打只会加重风控。
+local saved_now = Pacing._now
+local fake_now = 10000
+Pacing._now = function() return fake_now end
+Pacing.reset_all()
+Pacing.note("https://weread.qq.com/web/book/chapter/t_0", 429, "")
+reset()
+local _, _, stp = Download.book("b1", 5, 1, nil)
+check(stp.pacing_wait == 15 and stp.pacing_scope == "content",
+    "冷却中批量应带 pacing_wait/scope，实得 " .. tostring(stp.pacing_wait)
+        .. "/" .. tostring(stp.pacing_scope))
+check(#fetched == 0, "冷却中不得再取任何章，实得取了 " .. #fetched .. " 次")
+check(stp.blocked == 5, "冷却停手应把 5 章都记为未处理，实得 " .. tostring(stp.blocked))
+Pacing.reset_all()
+Pacing._now = saved_now
 
 -- 3) 回调返回 false = 取消：立即停手，不再多发一次网络请求
 reset()
