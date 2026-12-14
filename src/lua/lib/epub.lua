@@ -125,6 +125,53 @@ function Epub.build_ncx(book_id, title, chapters)
 ]] .. table.concat(points, "\n") .. "\n  </navMap>\n</ncx>"
 end
 
+-- 发布前完整性校验（插件 BUG-03 同款：正文读失败不得回退空串后照发、
+-- 资产缺失不得只 Log.info 就把悬空引用写进 OPF）。返回 nil=通过 | err 字符串。
+-- 纯函数：主机可直接喂 entries 表钉死，C zip 写入器不需要参与。
+function Epub.verify_entries(entries, chapters, image_names)
+    entries = entries or {}
+    local required = { "mimetype", "META-INF/container.xml", "OEBPS/content.opf",
+        "OEBPS/nav.xhtml", "OEBPS/toc.ncx", "OEBPS/style.css" }
+    for _, name in ipairs(required) do
+        local v = entries[name]
+        if type(v) ~= "string" or v == "" then
+            return "missing required entry: " .. name
+        end
+    end
+    for i, ch in ipairs(chapters or {}) do
+        local key = string.format("OEBPS/text/chapter-%03d.xhtml", i)
+        local v = entries[key]
+        if type(v) ~= "string" or v == "" then
+            return "empty chapter " .. tostring(ch.chapterIdx or i)
+        end
+        -- 仅有 XML 骨架（text_to_xhtml("") 产物）而无 <p>/<img> 也是空正文
+        if not v:find("<p>", 1, true) and not v:find("<img", 1, true) then
+            return "empty chapter body " .. tostring(ch.chapterIdx or i)
+        end
+        -- 悬空图片引用：正文引了但 entries 里没有
+        for _, name in ipairs(Epub.collect_images(v)) do
+            local img = entries["OEBPS/images/" .. name]
+            if type(img) ~= "string" or img == "" then
+                return "dangling image " .. name .. " in chapter " .. tostring(ch.chapterIdx or i)
+            end
+        end
+    end
+    for _, name in ipairs(image_names or {}) do
+        local img = entries["OEBPS/images/" .. name]
+        if type(img) ~= "string" or img == "" then
+            return "missing image " .. name
+        end
+    end
+    -- OPF 的 href 必须都能在包内解析（相对 OEBPS/content.opf）
+    local opf = entries["OEBPS/content.opf"]
+    for href in opf:gmatch('href="([^"]+)"') do
+        if not href:find("^%a[%w+.-]*:") and not entries["OEBPS/" .. href] then
+            return "OPF dangling href " .. href
+        end
+    end
+    return nil
+end
+
 -- 文件名净化（设备/USB 两侧安全）
 local function filename_safe(s)
     s = tostring(s or ""):gsub('[\\/:*?"<>|%z%c]', "_")
@@ -147,8 +194,12 @@ function Epub.export(book_id, chapters, title, author, on_progress)
     for i, ch in ipairs(chapters) do
         local raw = Download.read_raw(book_id, ch.chapterUid)
         if not raw then
-            -- 老缓存降级：纯文本包 <p>（图丢失，内容可读）
-            raw = Epub.text_to_xhtml(Download.read_chapter(book_id, ch.chapterIdx), ch.title)
+            -- 老缓存降级：纯文本包 <p>（图丢失，内容可读）——但读失败/空正文不许降级成空包
+            local plain = Download.read_chapter(book_id, ch.chapterIdx)
+            if type(plain) ~= "string" or plain == "" then
+                return nil, "chapter " .. tostring(ch.chapterIdx) .. " has no content"
+            end
+            raw = Epub.text_to_xhtml(plain, ch.title)
         end
         -- xhtml 里的相对 src（../Images/x.png）不改写：浏览器口径下相对路径
         -- 指向包内不存在文件会丢图——这里直接重写为 images/<name>
@@ -190,6 +241,15 @@ function Epub.export(book_id, chapters, title, author, on_progress)
     entries["OEBPS/toc.ncx"] = Epub.build_ncx(book_id, title, chapters)
     entries["OEBPS/style.css"] = Epub.CSS
 
+    -- BUG-03：任何缺失正文/资产/OPF 悬空引用都必须挡在 zip 之前。缺图时上面仍把
+    -- name 写进 image_names 并进 manifest——旧代码只 Log.info 就照发，用户拿到的是
+    -- 打不开图/空章的"成功"包（设备 11-28 实证缺 6 张图仍报导出成功）。
+    local ierr = Epub.verify_entries(entries, chapters, image_names)
+    if ierr then
+        Log.error("epub export integrity: " .. book_id .. ": " .. ierr)
+        return nil, "integrity: " .. ierr
+    end
+
     -- 2) 进度回报 + 取消（图片/章多时给 UI 机会）
     if on_progress then
         for i, ch in ipairs(chapters) do
@@ -211,7 +271,7 @@ function Epub.export(book_id, chapters, title, author, on_progress)
     local zf = io.open(tmp, "rb")
     local head = zf and zf:read(38) or ""
     if zf then zf:close() end
-    if head:sub(1, 4) ~= "PK\x03\x04" or not head:find("mimetype", 31, true) then
+    if head:sub(1, 4) ~= "PK\3\4" or not head:find("mimetype", 31, true) then
         os.remove(tmp)
         return nil, "zip self-check failed"
     end

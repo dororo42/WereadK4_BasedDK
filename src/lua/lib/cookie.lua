@@ -68,10 +68,12 @@ function Cookie.merge_set_cookie(cookies, set_cookie)
             if value == "" then
                 cookies[name] = nil
             else
-                -- Enforce cookie count and value size limits (L-6 fix)
+                -- 32 键上限只挡**新增**：已存在的 key（尤其 wr_skey 轮换）必须能覆盖，
+                -- 否则 jar 一满就永远续不上期，只能重扫二维码（风控红线）。
+                -- 值长度上限对新增/更新一视同仁。
                 local count = 0
                 for _ in pairs(cookies) do count = count + 1 end
-                if count < 32 and #value <= 4096 then
+                if (cookies[name] ~= nil or count < 32) and #value <= 4096 then
                     cookies[name] = value
                 end
             end

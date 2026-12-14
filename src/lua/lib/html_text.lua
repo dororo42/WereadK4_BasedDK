@@ -31,7 +31,7 @@ end
 
 function HtmlText.to_text(xhtml)
     local s = tostring(xhtml or "")
-    s = s:gsub("^\xEF\xBB\xBF", "")               -- UTF-8 BOM（freetype 渲染为怪字形）
+    s = s:gsub("^" .. string.char(0xEF, 0xBB, 0xBF), "")  -- BOM：Lua 5.1 无 \xNN 转义
     -- 图片 → 行内标记 \1IMG:<basename>\1（块级，前后断行）。
     -- src 常为 epub 包内相对路径（../Images/note.png）——只留 basename，
     -- 由 reader 用章资产目录（chapter.tar 解包）解析；解析不到降级 [图片]。

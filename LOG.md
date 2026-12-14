@@ -1,5 +1,25 @@
 # LOG — 动作日志（ub-mode）
 
+### 12-13/12-14 插件报告回灌：EPUB 完整性 + Cookie 轮换 + PRNG 卫生（2026-12-14）
+
+用户要求分析 `/home/doro/weread_K4.koplugin` 与近两天报告并把可移植修复落到 DK。
+
+**依据报告**（全在 `/home/doro/reports/`）：
+- `weread_K4.koplugin_Bug修复与优化评估报告_2026-12-13 (V2).md`（BUG 清单基线）
+- `weread_K4.koplugin_报告核实与修复处理结果_2026-12-13.md`（BUG-03 空正文/缺图包、BUG-06 32 键上限挡已有 key 轮换、BUG-17 URL 脱敏、BUG-16 非幂等重试）
+- `weread-K4-代码评估核实报告-2026-12-14 (v3).md` + `weread-K4-代码评估修复结果-2026-12-14.md`（全局 randomseed 扰动、内联 sleep 5s→1s、k4tls）
+- `weread-K4-k4tls主线清理结果-2026-12-14.md`（k4tls 主线删除——DK 无 FFI 绑定，不适用）
+
+**逐项判断**：DK 已有 error_codes/pacing（v9.15 回灌）、cookie 白名单/gid 回退、原子写、shard 分块、detached 单飞（无同构场景）→ 不重复做。k4tls/DISABLE_JIT/KOReader UI API 不可移植。URL 脱敏与非幂等重试在 DK 走 C `wr.http_req` 单层、日志未拼 URL → 无同构落点。最终落地 5 项：
+
+1. **BUG-03 EPUB 发布完整性**（`lib/epub.lua`）：新增 `Epub.verify_entries()`（必需条目/章正文非空且有 `<p>|<img>`/图片资产存在/OPF href 可解析/无悬空引用），zip 写入前调用；空正文在组装期即拒绝，不再 Log.info 后照发缺图包（设备 11-28 实证缺 6 图仍报成功）。
+2. **BUG-06 Cookie 轮换**（`lib/cookie.lua`）：32 键上限只挡新增，已有 key（尤其 `wr_skey`）可覆盖；值长度上限仍对两者生效。
+3. **12-14 PRNG 卫生**（`lib/protocol.lua`）：移除加载期 `math.randomseed(os.time())`，改模块内 Park-Miller `_next_nonce`，content params 与阅读上报 nonce 都走它，不扰动全局随机序列。
+4. **额外发现：Lua 5.1 转义不兼容**（`lib/epub.lua`/`lib/html_text.lua`）：`"PK\x03\x04"` 与 `"^\xEF\xBB\xBF"` 在 5.1/LuaJIT -joff 是字面量 `x03` 等，导致 EPUB 自检恒失败、UTF-8 BOM 剥不掉（真机 BOM 渲染怪字形）。改用 `string.char()`/`\3\4` 合法写法。
+5. **工程门禁**：新增 `tests/report_port_test.lua`（5 项红→绿）+ `tools/mut-report-port.sh`（6 例全杀：两路 EPUB 校验、Cookie 回退、全局 seed、BOM、zip 头）；注册 run.lua（34 套）与 CI workflow。
+
+全量 `lua5.1 tests/run.lua` 34 套全绿；position_golden 对照插件 323 agree/34 refused/60 gated 不变；`luac5.1 -p` 全过。
+
 ### 整本下载 ch9 瞬时坏分片修复（2026-11-29）
 
 用户反馈：从已下载进《大地的阶梯》(407952)，整本下载后弹出「有错误」。

@@ -4,12 +4,15 @@ local Crypto = require("crypto")
 
 local WeRead = {}
 
--- 播种 PRNG：make_content_params 的 r、make_read_payload 的 rn/ts 用 math.random
--- 生成 nonce。参考插件在 main.lua:28 init() 调 math.randomseed(os.time())，本仓
--- 端口时遗漏 → 每次运行 nonce 序列恒定（跨会话可预测）。在此模块加载时播种一次
--- （require 缓存保证仅执行一次），让"生成 nonce 的模块自带播种"，不依赖宿主入口
--- 记得播种。os.time() 与插件一致；nonce 服务端不校验具体值，仅要求随机。
-math.randomseed(os.time())
+-- 模块内 Park-Miller PRNG（插件 2026-12-14「main.lua 全局随机源卫生」同款语义）。
+-- 不再 math.randomseed：那会扰动同进程其它消费者（auth 设备指纹/测试随机数），
+-- 且 5.1 下全局 seed 只有一处、跨会话仍可预测。nonce 服务端不校验具体值。
+local nonce_seed = os.time() % 2147483647
+if nonce_seed <= 0 then nonce_seed = nonce_seed + 2147483646 end
+function WeRead._next_nonce(max)
+    nonce_seed = (nonce_seed * 16807) % 2147483647
+    return nonce_seed % (math.floor(tonumber(max) or 9999) + 1)
+end
 
 WeRead.USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36 Edg/135.0.0.0"
 -- WARNING: This is a protocol-compatibility constant from the WeRead web reader.
@@ -214,7 +217,7 @@ function WeRead.make_content_params(book_id, chapter_uid, psvts, opts)
     local params = {
         b = WeRead.e(book_id),
         c = WeRead.e(chapter_uid),
-        r = tostring(math.random(0, 9999) ^ 2),
+        r = tostring(WeRead._next_nonce(9999) ^ 2),
         ct = tostring(ct),
         ps = psvts,
         pc = WeRead.e(ct),
@@ -259,8 +262,8 @@ function WeRead.make_read_payload(opts)
     opts = opts or {}
     local params = read_position_payload(opts)
     local now = params.ct
-    local ts = opts.ts or (now * 1000 + math.random(0, 999))
-    local rn = opts.rn or math.random(0, 999)
+    local ts = opts.ts or (now * 1000 + WeRead._next_nonce(999))
+    local rn = opts.rn or WeRead._next_nonce(999)
     local token = opts.token
     if token == nil or token == "" then
         token = WeRead.DEFAULT_READER_TOKEN

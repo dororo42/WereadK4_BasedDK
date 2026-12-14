@@ -39,6 +39,7 @@ local suites = {
     "menu_ui_test",
     "takeover_fixes_test",
     "shard_retry_test",
+    "report_port_test",
 }
 
 local total = 0
