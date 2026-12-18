@@ -13,7 +13,9 @@
 2. `shelf.lua`：新增 `valid_books_payload()`——2xx 里 `errCode/errcode` 非 0 一律拒绝；books 必须数组（纯 map / 混合键 / 洞都拒绝）；`Shelf.run()` 改用它。空书架（无错误）仍通过。
 3. `lib/epub.lua`：`verify_entries()` 补 OPF manifest/spine **双向**引用校验（每章有 item+href、spine idref 都能解析、spine 数=章数），只检查「OPF href 存在」的残包被挡住。
 
-**测试**：新增 `tests/plugin_month_port_test.lua`（3 节）+ `tools/mut-plugin-month.sh`（4 例，全杀——书架数组三道护栏为冗余，组合变异才暴露）。35 套全绿；CI 加入第 6 批变异。
+**测试**：新增 `tests/plugin_month_port_test.lua`（3 节）+ `tools/mut-plugin-month.sh`（4 例，全杀——书架数组三道护栏为冗余，组合变异才暴露）。35 套全绿；CI run 50259256113 success（第 6 批变异入门禁）。
+
+**部署**：K4 在线，备份 `lua.pre-68f-20261218-160841` → killall → scp 3 文件（auth/shelf/epub md5 与 CI artifact 逐字节一致）→ `menu.lua --smoke` PIXEL-CHECK PASS / EXIT=0 → setsid 重启 app（PID 1545）。设备端 Lua 断言：`stale=stale replaced=replaced`、书架 errCode/map 均拒绝、EPUB 校验函数存在 → ALL PASS。
 
 ### 12-13/12-14 插件报告回灌：EPUB 完整性 + Cookie 轮换 + PRNG 卫生（2026-12-14）
 
