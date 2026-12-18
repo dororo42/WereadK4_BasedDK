@@ -31,6 +31,30 @@ function Shelf.by_recent(books)
     return out
 end
 
+-- 2xx 错误载荷 fail-closed（插件 v9.16 12-15 书架同步修复同款）：
+-- 服务端偶发把 errCode/errcode 非 0 的 JSON 塞进 200 响应；旧代码只看 books 是 table
+-- 就把错误当成空书架/假书架展示。books 必须是数组（ipairs 覆盖全部键），否则拒绝。
+function Shelf.valid_books_payload(data)
+    if type(data) ~= "table" then return nil, "not a table" end
+    local code = data.errCode or data.errcode
+    if code ~= nil and tonumber(code) ~= 0 then
+        return nil, "errCode=" .. tostring(code)
+    end
+    local books = data.books
+    if type(books) ~= "table" then return nil, "books missing" end
+    local n, total = 0, 0
+    for k in pairs(books) do
+        total = total + 1
+        if type(k) ~= "number" then return nil, "books is not an array" end
+        n = n + 1
+    end
+    -- 纯 map（零个数字键）时 #books=0；混合键时 n~=total。两者都必须拒绝，
+    -- 否则 2xx 错误载荷会伪装成书架（插件 12-15 同构）。
+    if total > 0 and n ~= total then return nil, "books is not an array" end
+    if n ~= #books then return nil, "books has holes" end
+    return books
+end
+
 local function ft_text(ft, x, y, s, fg)
     if ft then return wr.fb_text_ft(ft, x, y, s, fg) end
     return wr.fb_text(x, y, s, 2, fg)
@@ -87,7 +111,8 @@ function Shelf.run()
 
     Auth.clear_screen("正在同步书架…")
     local data, err = Api.get_shelf()
-    local books = (data and type(data.books) == "table") and data.books or nil
+    local books, berr = Shelf.valid_books_payload(data)
+    if not books then err = berr or err end
     if books then
         books = Shelf.by_recent(books)          -- 最近阅读排序
         local trimmed = {}

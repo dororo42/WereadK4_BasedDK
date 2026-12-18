@@ -164,10 +164,32 @@ function Epub.verify_entries(entries, chapters, image_names)
     end
     -- OPF 的 href 必须都能在包内解析（相对 OEBPS/content.opf）
     local opf = entries["OEBPS/content.opf"]
-    for href in opf:gmatch('href="([^"]+)"') do
+    local manifest_ids, manifest_hrefs = {}, {}
+    for id, href in opf:gmatch('<item%s+id="([^"]+)"%s+href="([^"]+)"') do
+        manifest_ids[id] = true
+        manifest_hrefs[href] = true
         if not href:find("^%a[%w+.-]*:") and not entries["OEBPS/" .. href] then
             return "OPF dangling href " .. href
         end
+    end
+    -- 插件 12-15 单章 EPUB 修复：manifest/spine 必须**双向**引用每章，
+    -- 不能只靠「OPF 里写的 href 都存在」——少一个 itemref 的残包照样能翻开但目录跳不了。
+    for i, ch in ipairs(chapters or {}) do
+        local href = string.format("text/chapter-%03d.xhtml", i)
+        local id = "c" .. i
+        if not manifest_ids[id] or not manifest_hrefs[href] then
+            return "OPF missing manifest for chapter " .. tostring(ch.chapterIdx or i)
+        end
+    end
+    local spine = 0
+    for idref in opf:gmatch('<itemref%s+idref="([^"]+)"') do
+        spine = spine + 1
+        if not manifest_ids[idref] then
+            return "OPF dangling spine idref " .. idref
+        end
+    end
+    if spine ~= #(chapters or {}) then
+        return "OPF spine count " .. spine .. " != chapters " .. #(chapters or {})
     end
     return nil
 end

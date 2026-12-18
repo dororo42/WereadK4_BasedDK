@@ -1,5 +1,20 @@
 # LOG — 动作日志（ub-mode）
 
+### 12-15~12-18 插件 v9.16 回灌：续期 stale / 书架 fail-closed / OPF 双引用（2026-12-18）
+
+用户要求「参考根据这一个月来 weread_K4.koplugin 项目的优化和修复，完善本项目」。
+
+**依据报告**（`/home/doro/reports/`）：`weread-K4-书架同步修复结果-2026-12-15.md`、`weread-K4-近期审查修复结果-2026-12-15.md`、`weread-K4-安全模式分章缓存详情修复-2026-12-16.md`、`weread-K4-缓存优先级与双模式清除修复-2026-12-16.md`、`weread-K4-登录状态提示假阳性修复-2026-12-17.md`、`weread-K4-整本下载与凭据写入修复部署-2026-12-18.md`、`weread_K4_v9.16_release_notes.md`、`weread-K4-v9.16发布交付结果-2026-12-18.md`。最终口径以 v9.16 release notes + 发布交付结果为准。
+
+**判定**：Cookie 32 键、EPUB 必需条目/空正文/悬空图、pacing defer、凭据原子写已在 DK 落地（12-14 批）；整本缓存优先/双模式清除/safe-mode 详情依赖 KOReader `GlobalState`/`UIManager` 且 DK 无整本阅读缓存，条件移植暂缓；cache mode 0600/单飞 owner/QR 文案/mid-body sink 无同构落点或需改 C 层。
+
+**本次落地 3 项**：
+1. `auth.lua`：`succ=1 && 无 Set-Cookie → stale`（收下响应、退避，不计认证失败）；有 Set-Cookie 但无/短 skey 仍 expired。`Auth.renew()` 把 `had_sc` 传给分类器。
+2. `shelf.lua`：新增 `valid_books_payload()`——2xx 里 `errCode/errcode` 非 0 一律拒绝；books 必须数组（纯 map / 混合键 / 洞都拒绝）；`Shelf.run()` 改用它。空书架（无错误）仍通过。
+3. `lib/epub.lua`：`verify_entries()` 补 OPF manifest/spine **双向**引用校验（每章有 item+href、spine idref 都能解析、spine 数=章数），只检查「OPF href 存在」的残包被挡住。
+
+**测试**：新增 `tests/plugin_month_port_test.lua`（3 节）+ `tools/mut-plugin-month.sh`（4 例，全杀——书架数组三道护栏为冗余，组合变异才暴露）。35 套全绿；CI 加入第 6 批变异。
+
 ### 12-13/12-14 插件报告回灌：EPUB 完整性 + Cookie 轮换 + PRNG 卫生（2026-12-14）
 
 用户要求分析 `/home/doro/weread_K4.koplugin` 与近两天报告并把可移植修复落到 DK。

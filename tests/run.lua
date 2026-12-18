@@ -40,6 +40,7 @@ local suites = {
     "takeover_fixes_test",
     "shard_retry_test",
     "report_port_test",
+    "plugin_month_port_test",
 }
 
 local total = 0

@@ -360,8 +360,12 @@ function Auth.classify_renewal(r)
         return "expired"                       -- 服务端直接拒绝凭据
     end
     if r.succ then
-        -- succ=1 但没拿到可用 skey：这是"续期成功"的假象，会话其实已经死了。
-        return skey_usable and "replaced" or "expired"
+        -- 插件 v9.16（12-17 假阳性修复）：succ=1 且服务端**完全没回 Set-Cookie**
+        -- 只是没换 key，不是会话死亡——判 stale，收下响应、退避，绝不计认证失败。
+        -- 明确回了 Set-Cookie 却拿不到可用 key（无 wr_skey / 短 key）才是 expired。
+        if skey_usable then return "replaced" end
+        if r.had_set_cookie == false then return "stale" end
+        return "expired"
     end
     if skey_usable then
         return "stale"                         -- 有可用替换 key：收下，退避，别重扫
@@ -496,6 +500,7 @@ function Auth.renew(force)
         http_status = status,
         succ = data ~= nil and WeRead.is_success_response(data) or false,
         new_skey = fresh.wr_skey,
+        had_set_cookie = had_sc,
     })
     if result ~= "cooling" then
         Auth.note_renew_result(result, force)
